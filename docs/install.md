@@ -30,11 +30,8 @@ User-space: uv plus the extra `setup` picked (`r2` on a Pi). No sudo, no
 `~/.config`, no overlay. If `radare2` is already on PATH, `brief --quick`
 works when the script exits.
 
-Published builds: GitHub Releases (see [RELEASE.md](RELEASE.md)).
-
-```bash
-uv pip install "r2b[r2] @ https://github.com/sandbornm/r2brief/releases/download/v0.1.0/r2b-0.1.0-py3-none-any.whl"
-```
+Install from a clone until the first wheel is published. See the
+[release guide](RELEASE.md) for how to test a wheel before publishing.
 
 Override: `R2B_FLAVOR=lab ./scripts/install.sh`
 Write a flavor toml only if you ask: `uv run r2b setup --apply --write-overlay`

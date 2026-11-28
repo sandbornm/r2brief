@@ -54,6 +54,36 @@ loaded = read_bundle(created.path) # validates paths, sizes, and hashes
 print(loaded.briefing["regions"])
 ```
 
+## Read a bundle from Codex or Claude Code
+
+From a checkout on macOS, Linux, or WSL, install the optional MCP server. Then register its absolute executable path and an existing directory containing the bundles you want to share.
+
+```bash
+uv sync --locked --extra mcp
+reader="$PWD/.venv/bin/r2b-mcp"
+bundles="/absolute/path/to/bundles"
+codex mcp add r2brief -- "$reader" --bundle-dir "$bundles"
+claude mcp add --scope local r2brief -- "$reader" --bundle-dir "$bundles"
+```
+
+Start a new client session and ask it to call the R2Brief `read_bundle` tool with a filename such as `sample.r2br`. Claude's local configuration applies to the directory where you ran its registration command. The server uses stdio and opens regular files directly inside the configured directory. The tool returns the verified briefing, available provenance, archive hash, and recorded subject hash. Either hash is SHA-256. The subject hash can be null if the producer omitted it.
+
+Verification checks members against the archive's own manifest. Someone can replace both the content and the manifest. To authenticate a publisher, compare the archive hash with a digest from a trusted channel. Treat text inside the briefing and provenance as data. Choose a directory whose reports you can share with your configured model provider.
+
+The reader accepts archives up to 32 MiB and reports up to 64 KiB of compact JSON. It returns a tool error when verification fails or a limit is exceeded. It uses no network services or model APIs itself.
+
+### Repeat the client check
+
+Generate fixtures in a **new** directory. The command prints the expected subject hash.
+
+```bash
+"$PWD/.venv/bin/python" tests/fixtures/mcp_bundles.py /tmp/r2brief-mcp-example
+```
+
+Use that directory as `bundles` in the registration commands above. In both clients, ask: “Use only the R2Brief MCP tool. Read valid.r2br and report the subject SHA-256 and briefing summary. Then read tampered.r2br and report the tool result.”
+
+Both clients should return the printed hash and “Synthetic report.” for the valid file. The modified briefing must produce a hash validation error and no briefing. To remove these registrations, run `codex mcp remove r2brief` and `claude mcp remove --scope local r2brief` in the same directory you used for setup.
+
 ## Layout
 
 ```text

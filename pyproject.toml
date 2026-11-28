@@ -18,6 +18,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+mcp = ["mcp>=1.12,<2"]
+
 # Default wheel is CLI-only (brief/verify/records). Analysis tools, Flask, and
 # hosted LLM SDKs stay extras. `r2b setup` picks r2 | analyzers. Runtime
 # instrumentation stays in the explicit `dynamic` extra.
@@ -70,6 +72,7 @@ releases = "https://github.com/sandbornm/r2brief/releases"
 
 [project.scripts]
 r2b = "r2b.cli:run"
+r2b-mcp = "r2b.mcp_server:main"
 r2b-web = "r2b.web.server:run"
 
 [build-system]

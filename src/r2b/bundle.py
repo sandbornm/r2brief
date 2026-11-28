@@ -16,7 +16,7 @@ import tempfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any, Mapping
+from typing import IO, Any, Mapping
 
 from . import __version__
 
@@ -197,9 +197,20 @@ def read_bundle(path: str | Path) -> BundleContents:
     bundle_path = Path(path)
     if not bundle_path.is_file():
         raise BundleError(f"bundle does not exist: {bundle_path}")
-    bundle_sha256 = _hash_file(bundle_path)[0]
     try:
-        with zipfile.ZipFile(bundle_path, mode="r") as archive:
+        with bundle_path.open("rb") as stream:
+            return read_bundle_stream(stream, name=bundle_path)
+    except OSError as exc:
+        raise BundleError(f"could not read {bundle_path}: {exc}") from exc
+
+
+def read_bundle_stream(stream: IO[bytes], *, name: Path) -> BundleContents:
+    """Verify a seekable binary stream. The name labels the result without reopening a path."""
+    stream.seek(0)
+    bundle_sha256, _ = _hash_stream(stream)
+    stream.seek(0)
+    try:
+        with zipfile.ZipFile(stream, mode="r") as archive:
             infos = archive.infolist()
             _validate_archive_members(infos)
             _validate_mimetype(archive, infos[0])
@@ -231,7 +242,7 @@ def read_bundle(path: str | Path) -> BundleContents:
     }:
         raise BundleError("review.json has an unsupported schema_version")
     return BundleContents(
-        path=bundle_path,
+        path=name,
         sha256=bundle_sha256,
         manifest=manifest,
         briefing=briefing,
@@ -491,30 +502,29 @@ def _is_sha256(value: Any) -> bool:
     return isinstance(value, str) and len(value) == 64 and all(char in "0123456789abcdef" for char in value)
 
 
-def _hash_file(path: Path) -> tuple[str, int]:
+def _hash_stream(handle: IO[bytes]) -> tuple[str, int]:
     digest = hashlib.sha256()
     size = 0
+    while chunk := handle.read(_COPY_CHUNK):
+        digest.update(chunk)
+        size += len(chunk)
+    return digest.hexdigest(), size
+
+
+def _hash_file(path: Path) -> tuple[str, int]:
     try:
         with path.open("rb") as handle:
-            while chunk := handle.read(_COPY_CHUNK):
-                digest.update(chunk)
-                size += len(chunk)
+            return _hash_stream(handle)
     except OSError as exc:
         raise BundleError(f"could not read {path}: {exc}") from exc
-    return digest.hexdigest(), size
 
 
 def _hash_archive_member(archive: zipfile.ZipFile, name: str) -> tuple[str, int]:
-    digest = hashlib.sha256()
-    size = 0
     try:
         with archive.open(name, "r") as handle:
-            while chunk := handle.read(_COPY_CHUNK):
-                digest.update(chunk)
-                size += len(chunk)
+            return _hash_stream(handle)
     except (OSError, RuntimeError, zipfile.BadZipFile) as exc:
         raise BundleError(f"could not validate bundle member {name}: {exc}") from exc
-    return digest.hexdigest(), size
 
 
 __all__ = [
@@ -527,4 +537,5 @@ __all__ = [
     "default_bundle_path",
     "inspect_bundle",
     "read_bundle",
+    "read_bundle_stream",
 ]

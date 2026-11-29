@@ -266,9 +266,10 @@ class RegionAsk:
     snippet: RegionSnippet | None = None
     ask: str = ""
     next_actions: list[str] = field(default_factory=list)
+    entry_transfer: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "id": self.id,
             "title": self.title,
             "why": self.why,
@@ -278,6 +279,9 @@ class RegionAsk:
             "ask": self.ask,
             "next_actions": list(self.next_actions),
         }
+        if self.entry_transfer:
+            result["entry_transfer"] = self.entry_transfer
+        return result
 
 
 @dataclass(slots=True)
@@ -427,6 +431,7 @@ def build_handoff(
     already_verified = bool(briefing.get("verified_imports"))
     regions_out: list[dict[str, Any]] = []
     child_cmds: list[str] = []
+    entry_region = None
     for region in briefing.get("regions") or []:
         if not isinstance(region, dict):
             continue
@@ -434,6 +439,8 @@ def build_handoff(
         text = str(snippet.get("text") or "")
         snippet_text = "\n".join(text.splitlines()[:_HANDOFF_SNIPPET_LINES])
         addr = snippet.get("address")
+        if _dict(region.get("entry_transfer")) and region.get("id"):
+            entry_region = region
         regions_out.append(
             {
                 "id": region.get("id"),
@@ -463,6 +470,19 @@ def build_handoff(
                     next_argv.append(
                         f"r2b verify {quoted} --import {_r2_import_name(str(name))} --json"
                     )
+    entry_step = None
+    if entry_region and subject_class in {"macho", "windows_pe"} and not (requires_scope or already_verified or next_argv):
+        entry_step = {
+            **entry_region["entry_transfer"],
+            "kind": "inspect_direct_target",
+            "region_id": entry_region["id"],
+            "result_ref": "/quick_scan/radare2/entry_transfer",
+            "evidence_refs": [
+                ref
+                for ref in _list(entry_region.get("evidence_refs"))
+                if _dict(ref).get("result_ref") == "/quick_scan/radare2"
+            ],
+        }
     if record_id:
         next_argv.append(f"r2b records show {record_id[:16]} --json")
     dangerous = list(subject.get("dangerous_imports") or [])[:8]
@@ -470,7 +490,7 @@ def build_handoff(
         name for name in dangerous if _basename(str(name)) not in _VERIFY_IMPORTS
     ]
     verified_sites, decompile_addrs = _verified_handoff_sites(briefing)
-    return {
+    handoff = {
         "schema_version": HANDOFF_SCHEMA_VERSION,
         "binary": binary,
         "record_id": record_id,
@@ -499,6 +519,9 @@ def build_handoff(
             else []
         ),
     }
+    if entry_step:
+        handoff["next_step"] = entry_step
+    return handoff
 
 
 def _verified_handoff_sites(
@@ -1114,6 +1137,7 @@ def _entry_regions(
         return []
     func_name = str(entry_fn.get("name") or "entry")
     offset = _hex(entry_fn.get("offset"))
+    transfer = _dict((r2_quick or {}).get("entry_transfer"))
     return [
         RegionAsk(
             id=f"entry:{func_name}",
@@ -1132,6 +1156,7 @@ def _entry_regions(
                 f"r2: `pdf @ {offset or func_name}` and list calls (`agc`).",
                 "If stripped, rename this function after the first identified callee.",
             ],
+            entry_transfer=transfer if offset and transfer.get("entry_addr") == offset else None,
         )
     ]
 

@@ -26,11 +26,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && apt-get clean
 
-# Build both runtimes from Debian's patched musl source.
+# Build both runtimes from Debian Snapshot's musl 1.2.6-2 source files.
 COPY scripts/build-compiler-musl.sh /tmp/build-compiler-musl.sh
-RUN wget --no-verbose --timeout=30 --tries=2 --https-only -P /tmp \
-    https://deb.debian.org/debian/pool/main/m/musl/musl_1.2.6.orig.tar.gz \
-    https://deb.debian.org/debian/pool/main/m/musl/musl_1.2.6-2.debian.tar.xz && \
+RUN wget --no-verbose --timeout=30 --tries=2 --https-only \
+    -O /tmp/musl_1.2.6.orig.tar.gz https://snapshot.debian.org/file/d52bd74e07ae3d4057787585753580fc7479289f && \
+    wget --no-verbose --timeout=30 --tries=2 --https-only \
+    -O /tmp/musl_1.2.6-2.debian.tar.xz https://snapshot.debian.org/file/2cd4c704e77cdd00ba1e4ef285acc3390afd36bb && \
     sh /tmp/build-compiler-musl.sh /tmp/musl_1.2.6.orig.tar.gz /tmp/musl_1.2.6-2.debian.tar.xz && \
     rm /tmp/musl_1.2.6.orig.tar.gz /tmp/musl_1.2.6-2.debian.tar.xz /tmp/build-compiler-musl.sh
 

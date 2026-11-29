@@ -14,7 +14,12 @@ tar -xzf "$archive" -C "$work"
 tar -xJf "$debian_patches" -C "$work" debian/patches
 source="$work/musl-1.2.6"
 patches="$work/debian/patches"
-while IFS= read -r patch_file; do
+while read -r patch_file options; do
+    case "$patch_file" in ''|\#*) continue ;; esac
+    case "$options" in
+        ''|-p1|\#*) ;;
+        *) printf 'Unsupported patch options for %s\n' "$patch_file" >&2; exit 1 ;;
+    esac
     patch --batch --forward --fuzz=0 -d "$source" -p1 -i "$patches/$patch_file"
 done < "$patches/series"
 
@@ -34,7 +39,7 @@ build_runtime() {
     (
         cd "$work/$target"
         CC="$toolchain-gcc" "$source/configure" --target="$toolchain" \
-            --prefix="$prefix" --disable-shared --enable-gcc-wrapper
+            --prefix="$prefix" --disable-shared --enable-wrapper=gcc
         make -s -j2
         make -s install
     )

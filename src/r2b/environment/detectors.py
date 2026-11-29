@@ -101,11 +101,11 @@ def _check_binwalk3() -> ToolCheck:
 
 
 def _probe_version(command: str) -> str | None:
-    """Return a one-line version, skipping usage banners.
+    """Return a one-line version, skipping diagnostics from unsupported flags.
 
-    radare2 6.x treats ``--version`` as an unknown flag and prints the
-    usage banner with exit 0. Prefer ``-v`` / ``-V`` when ``--version``
-    is not a version string. Capture stdout even on a non-zero exit.
+    radare2 6.x can print usage or a missing-file error for ``--version``.
+    Try the remaining flags after these diagnostics. A version may appear
+    on either stream, even when the command exits nonzero.
     """
     for flag in ("--version", "-version", "-v", "-V"):
         text = _command_output(command, flag)
@@ -148,7 +148,9 @@ def _version_line(text: str) -> str | None:
 
 def _looks_like_usage(line: str) -> bool:
     lowered = line.lower()
-    if lowered.startswith(("usage:", "syntax:", "try ", "options:", "general error:")):
+    if lowered.startswith(
+        ("usage:", "syntax:", "try ", "options:", "general error:", "error: missing file to open")
+    ):
         return True
     return "cannot open file --version" in lowered or "cannot open file -version" in lowered
 

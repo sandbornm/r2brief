@@ -7,7 +7,7 @@ These tests verify that the compiler module can:
 4. Handle freestanding (no libc) compilation
 5. Report errors correctly
 
-Prerequisites:
+Prerequisites for the cross-compilation tests:
 - Docker must be installed and running
 - The r2b-compiler:latest image must be built (run scripts/setup_compiler.sh)
 
@@ -130,7 +130,7 @@ def docker_available() -> bool:
             timeout=5,
         )
         return result.returncode == 0
-    except Exception:
+    except (OSError, subprocess.TimeoutExpired):
         return False
 
 
@@ -146,8 +146,16 @@ def compiler_image_ready(docker_available: bool) -> bool:
             timeout=10,
         )
         return result.returncode == 0
-    except Exception:
+    except (OSError, subprocess.TimeoutExpired):
         return False
+
+
+@pytest.fixture(scope="module")
+def require_compiler_image(docker_available: bool, compiler_image_ready: bool) -> None:
+    if not docker_available:
+        pytest.skip("Docker is unavailable")
+    if not compiler_image_ready:
+        pytest.skip("Compiler image r2b-compiler:latest is unavailable")
 
 
 @pytest.fixture
@@ -180,12 +188,11 @@ class TestDockerDetection:
         result = _is_docker_available()
         assert result == docker_available
 
-    @pytest.mark.skipif(
-        subprocess.run(["docker", "info"], capture_output=True).returncode != 0,
-        reason="Docker not available"
-    )
-    def test_docker_image_check(self, compiler_image_ready: bool):
+    def test_docker_image_check(self, docker_available: bool, compiler_image_ready: bool):
         """Test that Docker image check works."""
+        if not docker_available:
+            pytest.skip("Docker is unavailable")
+
         from r2b.compilation.compiler import _docker_image_exists, DOCKER_COMPILER_IMAGE
         
         result = _docker_image_exists(DOCKER_COMPILER_IMAGE)
@@ -212,11 +219,7 @@ class TestDockerDetection:
 # ARM64 Compilation Tests
 # ============================================================================
 
-@pytest.mark.skipif(
-    subprocess.run(["docker", "image", "inspect", "r2b-compiler:latest"],
-                   capture_output=True).returncode != 0,
-    reason="Compiler Docker image not available"
-)
+@pytest.mark.usefixtures("require_compiler_image")
 class TestARM64Compilation:
     """Tests for ARM64 cross-compilation."""
 
@@ -339,11 +342,7 @@ class TestARM64Compilation:
 # ARM32 Compilation Tests
 # ============================================================================
 
-@pytest.mark.skipif(
-    subprocess.run(["docker", "image", "inspect", "r2b-compiler:latest"],
-                   capture_output=True).returncode != 0,
-    reason="Compiler Docker image not available"
-)
+@pytest.mark.usefixtures("require_compiler_image")
 class TestARM32Compilation:
     """Tests for ARM32 cross-compilation."""
 
@@ -411,11 +410,7 @@ class TestARM32Compilation:
 class TestCompilerErrors:
     """Tests for compiler error handling."""
 
-    @pytest.mark.skipif(
-        subprocess.run(["docker", "image", "inspect", "r2b-compiler:latest"],
-                       capture_output=True).returncode != 0,
-        reason="Compiler Docker image not available"
-    )
+    @pytest.mark.usefixtures("require_compiler_image")
     def test_compilation_error_reported(self, temp_output_dir: Path):
         """Test that compilation errors are properly reported."""
         from r2b.compilation.compiler import compile_c_source
@@ -472,11 +467,6 @@ class TestCompilerErrors:
 # API Integration Tests
 # ============================================================================
 
-@pytest.mark.skipif(
-    subprocess.run(["docker", "image", "inspect", "r2b-compiler:latest"],
-                   capture_output=True).returncode != 0,
-    reason="Compiler Docker image not available"
-)
 class TestCompilerAPI:
     """Tests for the /api/compile endpoint."""
 
@@ -488,7 +478,7 @@ class TestCompilerAPI:
         from r2b.config import AppConfig, StorageSettings, AnalysisSettings
 
         with patch.dict('os.environ', {'R2B_WEB_DEBUG': 'false'}):
-            with patch('r2b.config.load_config') as mock_config:
+            with patch('r2b.state.load_config') as mock_config:
                 test_config = AppConfig()
                 test_config.storage = StorageSettings(
                     database_path=tmp_path / "test.db",
@@ -499,6 +489,7 @@ class TestCompilerAPI:
                     enable_ghidra=False,
                     require_elf=False,
                 )
+                test_config.output.artifacts_dir = tmp_path / "artifacts"
                 mock_config.return_value = test_config
 
                 app = create_app()
@@ -529,6 +520,7 @@ class TestCompilerAPI:
         data = response.get_json()
         assert "error" in data
 
+    @pytest.mark.usefixtures("require_compiler_image")
     def test_compile_endpoint_arm64(self, app_client):
         """Test compile endpoint with ARM64 target."""
         response = app_client.post(
@@ -550,6 +542,7 @@ class TestCompilerAPI:
         # Assembly should be included
         assert "assembly" in data
 
+    @pytest.mark.usefixtures("require_compiler_image")
     def test_compile_endpoint_arm32(self, app_client):
         """Test compile endpoint with ARM32 target."""
         response = app_client.post(
@@ -567,6 +560,7 @@ class TestCompilerAPI:
         assert data["success"] is True
         assert data["architecture"] == "arm32"
 
+    @pytest.mark.usefixtures("require_compiler_image")
     def test_compile_endpoint_freestanding(self, app_client):
         """Test compile endpoint with freestanding mode."""
         response = app_client.post(
@@ -583,6 +577,7 @@ class TestCompilerAPI:
         data = response.get_json()
         assert data["success"] is True
 
+    @pytest.mark.usefixtures("require_compiler_image")
     def test_compile_endpoint_error_handling(self, app_client):
         """Test compile endpoint error handling."""
         response = app_client.post(
@@ -606,11 +601,7 @@ class TestCompilerAPI:
 # Sample Programs Tests (from samples/c/)
 # ============================================================================
 
-@pytest.mark.skipif(
-    subprocess.run(["docker", "image", "inspect", "r2b-compiler:latest"],
-                   capture_output=True).returncode != 0,
-    reason="Compiler Docker image not available"
-)
+@pytest.mark.usefixtures("require_compiler_image")
 class TestSamplePrograms:
     """Tests that compile sample programs from samples/c/."""
 

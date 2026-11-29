@@ -15,31 +15,25 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     # ARM64 (aarch64) cross-compiler  
     gcc-aarch64-linux-gnu \
     libc6-dev-arm64-cross \
-    # Musl libc for static linking (both architectures)
-    musl-tools \
-    musl-dev \
     # Common utilities
     binutils \
     make \
     file \
+    ca-certificates \
+    patch \
     wget \
     xz-utils \
     && rm -rf /var/lib/apt/lists/* \
     && apt-get clean
 
-# Download and install musl cross-compilers for truly static binaries
-# These provide specs files for static linking
-RUN mkdir -p /musl && \
-    # ARM64 musl cross toolchain
-    wget -qO- https://musl.cc/aarch64-linux-musl-cross.tgz | tar xz -C /musl --strip-components=1 || true && \
-    # ARM32 musl cross toolchain  
-    wget -qO- https://musl.cc/arm-linux-musleabihf-cross.tgz | tar xz -C /musl --strip-components=1 || true
-
-# Create specs files for static musl linking with glibc cross-compilers
-# This allows using the standard cross-compilers but linking statically
-RUN mkdir -p /musl && \
-    echo '*cpp:\n-isystem /musl/aarch64-linux-musl/include\n\n*cc1:\n-isystem /musl/aarch64-linux-musl/include\n\n*link:\n-static -L/musl/aarch64-linux-musl/lib /musl/aarch64-linux-musl/lib/crt1.o /musl/aarch64-linux-musl/lib/crti.o /musl/aarch64-linux-musl/lib/crtn.o' > /musl/aarch64-linux-musl.specs || true && \
-    echo '*cpp:\n-isystem /musl/arm-linux-musleabihf/include\n\n*cc1:\n-isystem /musl/arm-linux-musleabihf/include\n\n*link:\n-static -L/musl/arm-linux-musleabihf/lib /musl/arm-linux-musleabihf/lib/crt1.o /musl/arm-linux-musleabihf/lib/crti.o /musl/arm-linux-musleabihf/lib/crtn.o' > /musl/arm-linux-musleabihf.specs || true
+# Build both runtimes from Debian Snapshot's musl 1.2.6-2 source files.
+COPY scripts/build-compiler-musl.sh /tmp/build-compiler-musl.sh
+RUN wget --no-verbose --timeout=30 --tries=2 --https-only \
+    -O /tmp/musl_1.2.6.orig.tar.gz https://snapshot.debian.org/file/d52bd74e07ae3d4057787585753580fc7479289f && \
+    wget --no-verbose --timeout=30 --tries=2 --https-only \
+    -O /tmp/musl_1.2.6-2.debian.tar.xz https://snapshot.debian.org/file/2cd4c704e77cdd00ba1e4ef285acc3390afd36bb && \
+    sh /tmp/build-compiler-musl.sh /tmp/musl_1.2.6.orig.tar.gz /tmp/musl_1.2.6-2.debian.tar.xz && \
+    rm /tmp/musl_1.2.6.orig.tar.gz /tmp/musl_1.2.6-2.debian.tar.xz /tmp/build-compiler-musl.sh
 
 # Verify toolchains
 RUN arm-linux-gnueabihf-gcc --version && \

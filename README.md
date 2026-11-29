@@ -107,6 +107,7 @@ r2b review httpd.r2br --mode rules --json
 The reader validates member names, sizes, and SHA-256 values. Identical inputs
 on the same r2b version produce identical bundle bytes. See
 [the bundle contract](docs/BUNDLES.md) and [provenance rules](docs/PROVENANCE.md).
+To open a saved bundle from Codex or Claude Code, [set up the local MCP reader](docs/BUNDLES.md#read-a-bundle-from-codex-or-claude-code).
 
 ## What r2b adds to radare2
 

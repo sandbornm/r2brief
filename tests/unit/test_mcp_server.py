@@ -1,6 +1,9 @@
 import hashlib
+import json
 import os
 from pathlib import Path
+from unittest.mock import patch
+import zipfile
 
 import pytest
 
@@ -25,7 +28,7 @@ def test_verified_report_and_tampered_copy(tmp_path: Path):
     subject_hash = make_pair(files)
     fd = os.open(files, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        assert verified_report(fd, "valid.r2br") == {
+        assert json.loads(verified_report(fd, "valid.r2br")) == {
             "subject_sha256": subject_hash,
             "bundle_sha256": hashlib.sha256((files / "valid.r2br").read_bytes()).hexdigest(),
             "briefing": {"schema_version": "r2b.briefing.v1", "summary": "Synthetic report."},
@@ -60,3 +63,12 @@ def test_report_size_limit(tmp_path: Path, directory: int):
     )
     with pytest.raises(ValueError, match="response limit"):
         verified_report(directory, bundle.name)
+
+
+def test_uncompressed_limit_precedes_member_reads(tmp_path: Path, directory: int):
+    bundle = tmp_path / "evidence.r2br"
+    create_bundle(bundle, briefing={"schema_version": "r2b.briefing.v1"}, analysis={"summary": "Ordinary evidence."})
+    with patch("r2b.mcp_server._MAX_UNCOMPRESSED", 64), patch.object(zipfile.ZipFile, "open") as open_member:
+        with pytest.raises(ValueError, match="total uncompressed size limit"):
+            verified_report(directory, bundle.name)
+        open_member.assert_not_called()

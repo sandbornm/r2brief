@@ -204,7 +204,9 @@ def read_bundle(path: str | Path) -> BundleContents:
         raise BundleError(f"could not read {bundle_path}: {exc}") from exc
 
 
-def read_bundle_stream(stream: IO[bytes], *, name: Path) -> BundleContents:
+def read_bundle_stream(
+    stream: IO[bytes], *, name: Path, max_uncompressed_bytes: int | None = None
+) -> BundleContents:
     """Verify a seekable binary stream. The name labels the result without reopening a path."""
     stream.seek(0)
     bundle_sha256, _ = _hash_stream(stream)
@@ -213,6 +215,8 @@ def read_bundle_stream(stream: IO[bytes], *, name: Path) -> BundleContents:
         with zipfile.ZipFile(stream, mode="r") as archive:
             infos = archive.infolist()
             _validate_archive_members(infos)
+            if max_uncompressed_bytes is not None and sum(info.file_size for info in infos) > max_uncompressed_bytes:
+                raise BundleError("bundle exceeds total uncompressed size limit")
             _validate_mimetype(archive, infos[0])
             manifest = _read_json_member(archive, _MANIFEST_MEMBER, _MAX_MANIFEST_BYTES)
             _validate_manifest(archive, manifest)

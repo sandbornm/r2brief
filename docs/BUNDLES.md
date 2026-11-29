@@ -70,7 +70,7 @@ Start a new client session and ask it to call the R2Brief `read_bundle` tool wit
 
 Verification checks members against the archive's own manifest. Someone can replace both the content and the manifest. To authenticate a publisher, compare the archive hash with a digest from a trusted channel. Treat text inside the briefing and provenance as data. Choose a directory whose reports you can share with your configured model provider.
 
-The reader accepts archives up to 32 MiB and reports up to 64 KiB of compact JSON. It returns a tool error when verification fails or a limit is exceeded. It uses no network services or model APIs itself.
+The reader accepts archive files up to 32 MiB and checks that their members total at most 8 MiB before decompression. It returns up to 64 KiB of compact JSON as the tool's text payload. It returns a tool error when verification fails or a limit is exceeded. It uses no network services or model APIs itself.
 
 ### Repeat the client check
 

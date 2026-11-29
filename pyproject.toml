@@ -163,7 +163,7 @@ python-version = "3.11"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]
+pythonpath = ["src", "tests"]
 addopts = [
     "-v",
     "--tb=short",

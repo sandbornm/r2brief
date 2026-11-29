@@ -3041,8 +3041,8 @@ def _artifact_file_entry(
         path = Path(source_path).expanduser()
         resolved = path.resolve()
         artifacts_root = Path(state.config.output.artifacts_dir).expanduser().resolve()
-    except Exception as exc:
-        entry["reason"] = f"path resolution failed: {exc}"
+    except (OSError, RuntimeError, ValueError):
+        entry["reason"] = "path resolution failed"
         return entry
 
     if not _path_within(resolved, artifacts_root):

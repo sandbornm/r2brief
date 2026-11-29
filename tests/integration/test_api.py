@@ -382,6 +382,18 @@ class TestChatsEndpoint:
                 assert {**manifest, "generated_at": bundle["generated_at"]} == bundle["manifest"]
             build_graph.assert_not_called()
 
+        resolve_path = Path.resolve
+
+        def fail_to_resolve_artifact(path, *args, **kwargs):
+            if path == carved_file:
+                raise OSError("internal filesystem error detail")
+            return resolve_path(path, *args, **kwargs)
+
+        with patch.object(Path, "resolve", autospec=True, side_effect=fail_to_resolve_artifact):
+            response = app_client.get(f"/api/chats/{session_id}/bundle?format=manifest")
+            assert response.status_code == 200
+            assert response.get_json()["files"][0]["reason"] == "path resolution failed"
+
         zip_response = app_client.get(f'/api/chats/{session_id}/bundle?format=zip')
         assert zip_response.status_code == 200
         assert zip_response.mimetype == "application/zip"

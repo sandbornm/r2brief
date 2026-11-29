@@ -219,23 +219,14 @@ def read_bundle_stream(
                 raise BundleError("bundle exceeds total uncompressed size limit")
             _validate_mimetype(archive, infos[0])
             manifest = _read_json_member(archive, _MANIFEST_MEMBER, _MAX_MANIFEST_BYTES)
-            _validate_manifest(archive, manifest)
-            briefing = _read_json_member(archive, _BRIEFING_MEMBER, _MAX_JSON_MEMBER_BYTES)
-            analysis = _read_json_member(archive, _ANALYSIS_MEMBER, _MAX_JSON_MEMBER_BYTES)
-            tools = _read_json_member(archive, _TOOLS_MEMBER, _MAX_JSON_MEMBER_BYTES)
-            provenance = (
-                _read_json_member(archive, _PROVENANCE_MEMBER, _MAX_JSON_MEMBER_BYTES)
-                if _PROVENANCE_MEMBER in archive.namelist()
-                else None
-            )
-            review = (
-                _read_json_member(archive, _REVIEW_MEMBER, _MAX_JSON_MEMBER_BYTES)
-                if _REVIEW_MEMBER in archive.namelist()
-                else None
-            )
+            documents = _validate_manifest(archive, manifest)
     except (zipfile.BadZipFile, OSError) as exc:
         raise BundleError(f"invalid r2b bundle: {exc}") from exc
 
+    briefing = documents[_BRIEFING_MEMBER]
+    analysis = documents[_ANALYSIS_MEMBER]
+    provenance = documents.get(_PROVENANCE_MEMBER)
+    review = documents.get(_REVIEW_MEMBER)
     if briefing.get("schema_version") != "r2b.briefing.v1":
         raise BundleError("briefing.json has an unsupported schema_version")
     if provenance is not None and provenance != analysis.get("provenance"):
@@ -251,7 +242,7 @@ def read_bundle_stream(
         manifest=manifest,
         briefing=briefing,
         analysis=analysis,
-        tool_status=tools,
+        tool_status=documents[_TOOLS_MEMBER],
         provenance=provenance,
         review=review,
     )
@@ -399,7 +390,7 @@ def _validate_mimetype(archive: zipfile.ZipFile, first: zipfile.ZipInfo) -> None
         raise BundleError("not an r2b evidence bundle: invalid mimetype sentinel")
 
 
-def _validate_manifest(archive: zipfile.ZipFile, manifest: dict[str, Any]) -> None:
+def _validate_manifest(archive: zipfile.ZipFile, manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
     allowed_manifest_keys = {
         "schema_version",
         "container",
@@ -462,11 +453,6 @@ def _validate_manifest(archive: zipfile.ZipFile, manifest: dict[str, Any]) -> No
     for required in (_BRIEFING_MEMBER, _ANALYSIS_MEMBER, _TOOLS_MEMBER):
         if required not in entries:
             raise BundleError(f"manifest is missing required entry: {required}")
-    for name, entry in entries.items():
-        digest, size = _hash_archive_member(archive, name)
-        if size != entry["size"] or digest != entry["sha256"]:
-            raise BundleError(f"bundle member failed hash validation: {name}")
-
     included = bool(subject.get("bytes_included"))
     if included != (_TARGET_MEMBER in entries):
         raise BundleError("subject bytes_included does not match target.bin presence")
@@ -477,8 +463,25 @@ def _validate_manifest(archive: zipfile.ZipFile, manifest: dict[str, Any]) -> No
         if subject.get("sha256") != target_entry["sha256"] or subject.get("size") != target_entry["size"]:
             raise BundleError("included target does not match the subject content address")
 
+    documents: dict[str, dict[str, Any]] = {}
+    for name, entry in entries.items():
+        raw = None if name == _TARGET_MEMBER else _read_member_bytes(archive, name, _MAX_JSON_MEMBER_BYTES)
+        if raw is None:
+            digest, size = _hash_archive_member(archive, name)
+        else:
+            digest, size = hashlib.sha256(raw).hexdigest(), len(raw)
+        if size != entry["size"] or digest != entry["sha256"]:
+            raise BundleError(f"bundle member failed hash validation: {name}")
+        if raw is not None:
+            documents[name] = _parse_json_member(raw, name)
+    return documents
+
 
 def _read_json_member(archive: zipfile.ZipFile, name: str, limit: int) -> dict[str, Any]:
+    return _parse_json_member(_read_member_bytes(archive, name, limit), name)
+
+
+def _read_member_bytes(archive: zipfile.ZipFile, name: str, limit: int) -> bytes:
     try:
         info = archive.getinfo(name)
     except KeyError as exc:
@@ -488,8 +491,15 @@ def _read_json_member(archive: zipfile.ZipFile, name: str, limit: int) -> dict[s
     try:
         with archive.open(info, "r") as handle:
             raw = handle.read(limit + 1)
-        if len(raw) > limit:
-            raise BundleError(f"bundle member exceeds size limit: {name}")
+    except (OSError, RuntimeError, zipfile.BadZipFile) as exc:
+        raise BundleError(f"could not read bundle member {name}: {exc}") from exc
+    if len(raw) > limit:
+        raise BundleError(f"bundle member exceeds size limit: {name}")
+    return raw
+
+
+def _parse_json_member(raw: bytes, name: str) -> dict[str, Any]:
+    try:
         value = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError, RuntimeError) as exc:
         raise BundleError(f"invalid JSON member {name}: {exc}") from exc

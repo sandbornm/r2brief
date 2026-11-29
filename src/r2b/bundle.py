@@ -16,7 +16,7 @@ import tempfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any, Mapping
+from typing import IO, Any, Mapping
 
 from . import __version__
 
@@ -197,30 +197,36 @@ def read_bundle(path: str | Path) -> BundleContents:
     bundle_path = Path(path)
     if not bundle_path.is_file():
         raise BundleError(f"bundle does not exist: {bundle_path}")
-    bundle_sha256 = _hash_file(bundle_path)[0]
     try:
-        with zipfile.ZipFile(bundle_path, mode="r") as archive:
+        with bundle_path.open("rb") as stream:
+            return read_bundle_stream(stream, name=bundle_path)
+    except OSError as exc:
+        raise BundleError(f"could not read {bundle_path}: {exc}") from exc
+
+
+def read_bundle_stream(
+    stream: IO[bytes], *, name: Path, max_uncompressed_bytes: int | None = None
+) -> BundleContents:
+    """Verify a seekable binary stream. The name labels the result without reopening a path."""
+    stream.seek(0)
+    bundle_sha256, _ = _hash_stream(stream)
+    stream.seek(0)
+    try:
+        with zipfile.ZipFile(stream, mode="r") as archive:
             infos = archive.infolist()
             _validate_archive_members(infos)
+            if max_uncompressed_bytes is not None and sum(info.file_size for info in infos) > max_uncompressed_bytes:
+                raise BundleError("bundle exceeds total uncompressed size limit")
             _validate_mimetype(archive, infos[0])
             manifest = _read_json_member(archive, _MANIFEST_MEMBER, _MAX_MANIFEST_BYTES)
-            _validate_manifest(archive, manifest)
-            briefing = _read_json_member(archive, _BRIEFING_MEMBER, _MAX_JSON_MEMBER_BYTES)
-            analysis = _read_json_member(archive, _ANALYSIS_MEMBER, _MAX_JSON_MEMBER_BYTES)
-            tools = _read_json_member(archive, _TOOLS_MEMBER, _MAX_JSON_MEMBER_BYTES)
-            provenance = (
-                _read_json_member(archive, _PROVENANCE_MEMBER, _MAX_JSON_MEMBER_BYTES)
-                if _PROVENANCE_MEMBER in archive.namelist()
-                else None
-            )
-            review = (
-                _read_json_member(archive, _REVIEW_MEMBER, _MAX_JSON_MEMBER_BYTES)
-                if _REVIEW_MEMBER in archive.namelist()
-                else None
-            )
+            documents = _validate_manifest(archive, manifest)
     except (zipfile.BadZipFile, OSError) as exc:
         raise BundleError(f"invalid r2b bundle: {exc}") from exc
 
+    briefing = documents[_BRIEFING_MEMBER]
+    analysis = documents[_ANALYSIS_MEMBER]
+    provenance = documents.get(_PROVENANCE_MEMBER)
+    review = documents.get(_REVIEW_MEMBER)
     if briefing.get("schema_version") != "r2b.briefing.v1":
         raise BundleError("briefing.json has an unsupported schema_version")
     if provenance is not None and provenance != analysis.get("provenance"):
@@ -231,12 +237,12 @@ def read_bundle(path: str | Path) -> BundleContents:
     }:
         raise BundleError("review.json has an unsupported schema_version")
     return BundleContents(
-        path=bundle_path,
+        path=name,
         sha256=bundle_sha256,
         manifest=manifest,
         briefing=briefing,
         analysis=analysis,
-        tool_status=tools,
+        tool_status=documents[_TOOLS_MEMBER],
         provenance=provenance,
         review=review,
     )
@@ -384,7 +390,7 @@ def _validate_mimetype(archive: zipfile.ZipFile, first: zipfile.ZipInfo) -> None
         raise BundleError("not an r2b evidence bundle: invalid mimetype sentinel")
 
 
-def _validate_manifest(archive: zipfile.ZipFile, manifest: dict[str, Any]) -> None:
+def _validate_manifest(archive: zipfile.ZipFile, manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
     allowed_manifest_keys = {
         "schema_version",
         "container",
@@ -447,11 +453,6 @@ def _validate_manifest(archive: zipfile.ZipFile, manifest: dict[str, Any]) -> No
     for required in (_BRIEFING_MEMBER, _ANALYSIS_MEMBER, _TOOLS_MEMBER):
         if required not in entries:
             raise BundleError(f"manifest is missing required entry: {required}")
-    for name, entry in entries.items():
-        digest, size = _hash_archive_member(archive, name)
-        if size != entry["size"] or digest != entry["sha256"]:
-            raise BundleError(f"bundle member failed hash validation: {name}")
-
     included = bool(subject.get("bytes_included"))
     if included != (_TARGET_MEMBER in entries):
         raise BundleError("subject bytes_included does not match target.bin presence")
@@ -462,8 +463,25 @@ def _validate_manifest(archive: zipfile.ZipFile, manifest: dict[str, Any]) -> No
         if subject.get("sha256") != target_entry["sha256"] or subject.get("size") != target_entry["size"]:
             raise BundleError("included target does not match the subject content address")
 
+    documents: dict[str, dict[str, Any]] = {}
+    for name, entry in entries.items():
+        raw = None if name == _TARGET_MEMBER else _read_member_bytes(archive, name, _MAX_JSON_MEMBER_BYTES)
+        if raw is None:
+            digest, size = _hash_archive_member(archive, name)
+        else:
+            digest, size = hashlib.sha256(raw).hexdigest(), len(raw)
+        if size != entry["size"] or digest != entry["sha256"]:
+            raise BundleError(f"bundle member failed hash validation: {name}")
+        if raw is not None:
+            documents[name] = _parse_json_member(raw, name)
+    return documents
+
 
 def _read_json_member(archive: zipfile.ZipFile, name: str, limit: int) -> dict[str, Any]:
+    return _parse_json_member(_read_member_bytes(archive, name, limit), name)
+
+
+def _read_member_bytes(archive: zipfile.ZipFile, name: str, limit: int) -> bytes:
     try:
         info = archive.getinfo(name)
     except KeyError as exc:
@@ -473,8 +491,15 @@ def _read_json_member(archive: zipfile.ZipFile, name: str, limit: int) -> dict[s
     try:
         with archive.open(info, "r") as handle:
             raw = handle.read(limit + 1)
-        if len(raw) > limit:
-            raise BundleError(f"bundle member exceeds size limit: {name}")
+    except (OSError, RuntimeError, zipfile.BadZipFile) as exc:
+        raise BundleError(f"could not read bundle member {name}: {exc}") from exc
+    if len(raw) > limit:
+        raise BundleError(f"bundle member exceeds size limit: {name}")
+    return raw
+
+
+def _parse_json_member(raw: bytes, name: str) -> dict[str, Any]:
+    try:
         value = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError, RuntimeError) as exc:
         raise BundleError(f"invalid JSON member {name}: {exc}") from exc
@@ -491,30 +516,29 @@ def _is_sha256(value: Any) -> bool:
     return isinstance(value, str) and len(value) == 64 and all(char in "0123456789abcdef" for char in value)
 
 
-def _hash_file(path: Path) -> tuple[str, int]:
+def _hash_stream(handle: IO[bytes]) -> tuple[str, int]:
     digest = hashlib.sha256()
     size = 0
+    while chunk := handle.read(_COPY_CHUNK):
+        digest.update(chunk)
+        size += len(chunk)
+    return digest.hexdigest(), size
+
+
+def _hash_file(path: Path) -> tuple[str, int]:
     try:
         with path.open("rb") as handle:
-            while chunk := handle.read(_COPY_CHUNK):
-                digest.update(chunk)
-                size += len(chunk)
+            return _hash_stream(handle)
     except OSError as exc:
         raise BundleError(f"could not read {path}: {exc}") from exc
-    return digest.hexdigest(), size
 
 
 def _hash_archive_member(archive: zipfile.ZipFile, name: str) -> tuple[str, int]:
-    digest = hashlib.sha256()
-    size = 0
     try:
         with archive.open(name, "r") as handle:
-            while chunk := handle.read(_COPY_CHUNK):
-                digest.update(chunk)
-                size += len(chunk)
+            return _hash_stream(handle)
     except (OSError, RuntimeError, zipfile.BadZipFile) as exc:
         raise BundleError(f"could not validate bundle member {name}: {exc}") from exc
-    return digest.hexdigest(), size
 
 
 __all__ = [
@@ -527,4 +551,5 @@ __all__ = [
     "default_bundle_path",
     "inspect_bundle",
     "read_bundle",
+    "read_bundle_stream",
 ]

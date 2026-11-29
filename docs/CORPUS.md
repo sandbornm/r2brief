@@ -4,12 +4,14 @@ For new report-linked samples, use the [sample question set](SAMPLE-QUESTIONS.md
 The [email/feed intake design](EMAIL-INTAKE.md) describes a proposed isolated
 queue and immutable run archive; that service is not deployed.
 
-The shipped manifest pins four inputs: NIST Juliet C/C++ 1.3, a sparse
-checkout of Trail of Bits' native DARPA CGC port, and two OpenWrt firmware
-releases around a known `ubusd` fix. Raw datasets stay outside Git.
+The manifest pins five inputs. It includes NIST Juliet C/C++ 1.3, a sparse
+checkout of Trail of Bits' native DARPA CGC port, two OpenWrt firmware
+releases around a known `ubusd` fix, and fzf 0.75.0 for Windows x86-64.
+Raw datasets stay outside Git.
 
 ```bash
 python3 scripts/corpus_intake.py list
+python3 scripts/corpus_intake.py fetch fzf-0.75.0-windows-amd64
 python3 scripts/corpus_intake.py fetch \
   openwrt-bpi-r3-mini-24.10.3 openwrt-bpi-r3-mini-24.10.4
 python3 scripts/corpus_intake.py verify \
@@ -17,7 +19,7 @@ python3 scripts/corpus_intake.py verify \
 ```
 
 `fetch` is the only command that opens the network. It accepts HTTPS from the
-manifest's three hosts, refuses credentials in URLs, caps bytes, verifies
+hosts listed in the manifest, refuses credentials in URLs, caps bytes, verifies
 publisher SHA-256 values, and never unpacks or executes a download. The CGC
 source is a no-prompt, no-hooks sparse checkout of one exact commit. Git's
 transfer cap is checked after checkout, so run it in a quota-limited scratch

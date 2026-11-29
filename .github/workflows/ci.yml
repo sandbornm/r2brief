@@ -175,6 +175,18 @@ jobs:
         run: |
           chmod +x scripts/package_release.sh
           SKIP_FRONTEND=1 ./scripts/package_release.sh
+      - name: Smoke test the built wheel
+        run: |
+          wheels=("$PWD"/dist/r2b-*.whl)
+          test "${#wheels[@]}" -eq 1
+          test -f "${wheels[0]}"
+          smoke_dir="$(mktemp -d "$RUNNER_TEMP/r2b-wheel-smoke.XXXXXX")"
+          cd "$smoke_dir"
+          uv venv --python 3.12 venv
+          uv pip install --python venv/bin/python "${wheels[0]}"
+          venv/bin/r2b --version
+          venv/bin/r2b env --json > env.json
+          venv/bin/python -c 'import json; json.load(open("env.json"))'
       - name: Upload dist
         uses: actions/upload-artifact@v4
         with:

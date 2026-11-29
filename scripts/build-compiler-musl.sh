@@ -35,8 +35,8 @@ build_runtime() {
         cd "$work/$target"
         CC="$toolchain-gcc" "$source/configure" --target="$toolchain" \
             --prefix="$prefix" --disable-shared --enable-gcc-wrapper
-        make -j2
-        make install
+        make -s -j2
+        make -s install
     )
 
     for file in include/stdio.h lib/crt1.o lib/Scrt1.o lib/crti.o lib/crtn.o lib/libc.a lib/musl-gcc.specs; do
@@ -48,7 +48,10 @@ build_runtime() {
     ln -s "$prefix/lib/musl-gcc.specs" "/musl/$target.specs"
     "$toolchain-gcc" -static "-specs=/musl/$target.specs" "$work/smoke.c" -o "$work/$target.elf"
     readelf -h -l "$work/$target.elf" > "$work/$target.headers"
-    grep -Eq "Machine:[[:space:]]+$machine$" "$work/$target.headers"
+    if ! grep -Eq "Machine:[[:space:]]+$machine$" "$work/$target.headers"; then
+        printf 'Musl smoke binary has the wrong ELF architecture: %s (expected %s)\n' "$target" "$machine" >&2
+        return 1
+    fi
     if grep -q INTERP "$work/$target.headers"; then
         printf 'Musl smoke binary requested a dynamic loader: %s\n' "$target" >&2
         return 1

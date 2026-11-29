@@ -374,9 +374,13 @@ class TestChatsEndpoint:
         assert markdown_response.mimetype == "text/markdown"
         assert "# r2b Analysis Report" in markdown_response.get_data(as_text=True)
 
-        manifest_response = app_client.get(f'/api/chats/{session_id}/bundle?format=manifest')
-        assert manifest_response.status_code == 200
-        assert manifest_response.get_json()["summary"]["included_file_count"] == 1
+        with patch("r2b.web.app._build_investigation_graph_for_session") as build_graph:
+            for export_format in ("manifest", "artifacts"):
+                response = app_client.get(f"/api/chats/{session_id}/bundle?format={export_format}")
+                assert response.status_code == 200
+                manifest = response.get_json()
+                assert {**manifest, "generated_at": bundle["generated_at"]} == bundle["manifest"]
+            build_graph.assert_not_called()
 
         zip_response = app_client.get(f'/api/chats/{session_id}/bundle?format=zip')
         assert zip_response.status_code == 200

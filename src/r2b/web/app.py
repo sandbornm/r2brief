@@ -846,18 +846,29 @@ def create_app(config_path: Optional[Path] = None) -> Flask:
         if not session:
             return jsonify({"error": "chat session not found"}), 404
 
-        include_raw = str(request.args.get("include_raw", "")).lower() in {"1", "true", "yes", "on"}
         messages = chat_dao.list_messages(session.session_id, limit=500)
+        analysis = _extract_latest_analysis(messages)
+        if not analysis:
+            return jsonify({"error": "analysis result not found for session"}), 404
+
+        output_format = str(request.args.get("format", "json")).lower()
+        if output_format in {"manifest", "artifacts"}:
+            manifest = _build_session_artifact_manifest(
+                analysis,
+                session_id=session.session_id,
+                generated_at=datetime.now(timezone.utc).isoformat(),
+                state=state,
+            )
+            return jsonify(manifest)
+
+        include_raw = str(request.args.get("include_raw", "")).lower() in {"1", "true", "yes", "on"}
         bundle = _build_analysis_bundle(
             session,
+            analysis=analysis,
             messages=messages,
             state=state,
             include_raw=include_raw,
         )
-        if not bundle:
-            return jsonify({"error": "analysis result not found for session"}), 404
-
-        output_format = str(request.args.get("format", "json")).lower()
         if output_format in {"md", "markdown"}:
             filename = f"{Path(session.binary_path).stem or session.session_id}-r2b-report.md"
             return Response(
@@ -865,8 +876,6 @@ def create_app(config_path: Optional[Path] = None) -> Flask:
                 mimetype="text/markdown",
                 headers={"Content-Disposition": f'attachment; filename="{filename}"'},
             )
-        if output_format in {"manifest", "artifacts"}:
-            return jsonify(bundle["manifest"])
         if output_format in {"zip", "archive"}:
             include_binary = str(request.args.get("include_binary", "")).lower() in {"1", "true", "yes", "on"}
             archive = _render_analysis_bundle_zip(bundle, state=state, include_binary=include_binary)
@@ -2603,14 +2612,11 @@ def _build_investigation_graph_for_session(
 def _build_analysis_bundle(
     session: ChatSession,
     *,
+    analysis: dict[str, Any],
     messages: list[StoredChatMessage],
     state: AppState,
     include_raw: bool = False,
-) -> dict[str, Any] | None:
-    analysis = _extract_latest_analysis(messages)
-    if not analysis:
-        return None
-
+) -> dict[str, Any]:
     investigation_graph = _build_investigation_graph_for_session(
         session,
         messages=messages,
@@ -2670,7 +2676,12 @@ def _build_analysis_bundle(
         }
 
     bundle["report_markdown"] = _render_analysis_bundle_markdown(bundle)
-    bundle["manifest"] = _build_session_artifact_manifest(bundle, analysis, state=state)
+    bundle["manifest"] = _build_session_artifact_manifest(
+        analysis,
+        session_id=session.session_id,
+        generated_at=bundle["generated_at"],
+        state=state,
+    )
     return bundle
 
 
@@ -2937,9 +2948,10 @@ def _tool_best_for(name: str) -> list[str]:
 
 
 def _build_session_artifact_manifest(
-    bundle: dict[str, Any],
     analysis: dict[str, Any],
     *,
+    session_id: str,
+    generated_at: str,
     state: AppState,
 ) -> dict[str, Any]:
     exports = [
@@ -2961,8 +2973,8 @@ def _build_session_artifact_manifest(
     files = _collect_session_artifact_files(analysis, state)
     return {
         "schema_version": "r2b.session_artifact_manifest.v1",
-        "generated_at": bundle.get("generated_at"),
-        "session_id": (bundle.get("session") or {}).get("session_id") if isinstance(bundle.get("session"), dict) else None,
+        "generated_at": generated_at,
+        "session_id": session_id,
         "exports": exports,
         "files": files,
         "summary": {
@@ -3029,8 +3041,8 @@ def _artifact_file_entry(
         path = Path(source_path).expanduser()
         resolved = path.resolve()
         artifacts_root = Path(state.config.output.artifacts_dir).expanduser().resolve()
-    except Exception as exc:
-        entry["reason"] = f"path resolution failed: {exc}"
+    except (OSError, RuntimeError, ValueError):
+        entry["reason"] = "path resolution failed"
         return entry
 
     if not _path_within(resolved, artifacts_root):

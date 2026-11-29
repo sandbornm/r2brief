@@ -53,6 +53,21 @@
         "subject": { "type": "object" },
         "regions": { "type": "array" },
         "next_argv": { "type": "array", "items": { "type": "string" } },
+        "next_step": {
+          "type": "object",
+          "description": "A static inspection target from a direct transfer in a Mach-O or PE entry function.",
+          "required": ["kind", "region_id", "entry_addr", "instruction_addr", "target_addr", "transfer", "result_ref"],
+          "properties": {
+            "kind": { "const": "inspect_direct_target" },
+            "region_id": { "type": "string" },
+            "entry_addr": { "type": "string" },
+            "instruction_addr": { "type": "string" },
+            "target_addr": { "type": "string" },
+            "transfer": { "enum": ["call", "jump"] },
+            "result_ref": { "type": "string" },
+            "evidence_refs": { "type": "array" }
+          }
+        },
         "named_imports": {
           "type": "array",
           "items": { "type": "string" },

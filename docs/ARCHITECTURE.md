@@ -157,10 +157,10 @@ Not in the core. A subprocess already gives agent harnesses discoverable verbs,
 stable JSON, isolated stderr, and exact next argv; the Python API gives in-process
 callers typed values and host-owned function tools.
 
-An optional MCP adapter becomes useful when a host specifically needs dynamic
-tool discovery, typed remote invocation, or a long-lived shared server. If
-added, it should translate MCP calls into the public Python API and must not own
-analysis logic, secrets, persistence policy, or a second tool executor.
+The optional [MCP reader](BUNDLES.md#read-a-bundle-from-codex-or-claude-code)
+uses stdio to expose saved evidence bundles to local clients. The Python bundle
+verifier checks each archive before the reader returns a briefing and provenance.
+The CLI and Python API still own analysis and execution.
 
 Ghidra MCP is a particularly good deep-worker boundary once an artifact has
 earned a stateful program database. It is not a cheap corpus-intake boundary.

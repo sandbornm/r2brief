@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import zipfile
+from collections import Counter
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -120,6 +121,25 @@ def test_bundle_can_explicitly_include_target(tmp_path: Path) -> None:
     assert loaded.summary()["target_included"] is True
     with zipfile.ZipFile(output) as archive:
         assert archive.read("target.bin") == target.read_bytes()
+
+
+def test_bundle_read_opens_each_member_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    target = tmp_path / "target"
+    target.write_bytes(b"synthetic target")
+    output = tmp_path / "evidence.r2br"
+    created = create_bundle(
+        output, briefing=_briefing(), analysis=_analysis(), review=_review(), target=target, include_target=True
+    )
+    opens: Counter[str] = Counter()
+    original_open = zipfile.ZipFile.open
+
+    def count_open(archive, name, *args, **kwargs):
+        opens[name.filename if isinstance(name, zipfile.ZipInfo) else name] += 1
+        return original_open(archive, name, *args, **kwargs)
+
+    monkeypatch.setattr(zipfile.ZipFile, "open", count_open)
+    assert read_bundle(output) == created
+    assert opens == dict.fromkeys([*created.summary()["members"], "mimetype", "manifest.json"], 1)
 
 
 def test_bundle_can_attach_review_overlay(tmp_path: Path) -> None:

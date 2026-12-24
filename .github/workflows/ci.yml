@@ -5,7 +5,6 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
-    branches: [main]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -19,8 +18,8 @@ jobs:
     name: Installer parity
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
         with:
           version: "latest"
       - name: Clean-checkout install and smoke
@@ -42,13 +41,16 @@ jobs:
       matrix:
         python-version: ["3.11", "3.12"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
         with:
           version: "latest"
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: web/frontend/.nvmrc
       - name: Install backend
         run: uv sync --locked
       - name: Ruff
@@ -93,39 +95,100 @@ jobs:
       run:
         working-directory: web/frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version-file: web/frontend/.nvmrc
           cache: npm
           cache-dependency-path: web/frontend/package-lock.json
       - name: Install frontend
         run: npm ci
       - name: Lint
         run: npm run lint
+      - name: Typecheck
+        run: npm run typecheck
       - name: Test
         run: npm test
       - name: Build
         run: npm run build
+
+  rust-stripped-eval:
+    name: Stripped Rust eval (fd aarch64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "latest"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install aarch64 cross toolchain and rustc 1.93.0
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu libc6-dev-arm64-cross
+          rustup toolchain install 1.93.0 --profile minimal --target aarch64-unknown-linux-gnu
+          echo "RUSTUP_TOOLCHAIN=1.93.0" >> "$GITHUB_ENV"
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: rust-eval-registry-fd-10.5.2
+      - name: Install backend
+        run: |
+          uv sync --locked --extra r2
+          uv pip install --require-hashes -r scripts/rust_eval/requirements.txt
+      - name: Build, rank and score
+        run: scripts/rust_eval/run.sh "$RUNNER_TEMP/rust-eval" "$GITHUB_STEP_SUMMARY"
+      - name: Upload eval binaries and results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-eval-fd-aarch64
+          path: |
+            ${{ runner.temp }}/rust-eval/results.json
+            ${{ runner.temp }}/rust-eval/bins/
+            ${{ runner.temp }}/rust-eval/dataset/truth/
+          if-no-files-found: ignore
+          retention-days: 3
 
   package:
     name: Package
     runs-on: ubuntu-latest
     needs: [installer, backend, frontend]
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
         with:
           version: "latest"
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: web/frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: web/frontend/package-lock.json
       - name: Build sdist and wheel
         run: |
           chmod +x scripts/package_release.sh
           SKIP_FRONTEND=1 ./scripts/package_release.sh
+      - name: Smoke test the built wheel
+        run: |
+          wheels=("$PWD"/dist/r2b-*.whl)
+          test "${#wheels[@]}" -eq 1
+          test -f "${wheels[0]}"
+          smoke_dir="$(mktemp -d "$RUNNER_TEMP/r2b-wheel-smoke.XXXXXX")"
+          cd "$smoke_dir"
+          uv venv --python 3.12 venv
+          uv pip install --python venv/bin/python "${wheels[0]}"
+          venv/bin/r2b --version
+          venv/bin/r2b env --json > env.json
+          venv/bin/python -c 'import json; json.load(open("env.json"))'
       - name: Upload dist
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: r2b-dist
           path: dist/

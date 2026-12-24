@@ -30,6 +30,18 @@ def test_probe_version_skips_radare2_usage_banner(monkeypatch) -> None:
     assert detectors._probe_version("radare2") == "radare2 6.0.5 0 @ linux-arm-64"
 
 
+def test_probe_version_skips_radare2_missing_file_error(monkeypatch) -> None:
+    def fake_run(argv, **_kwargs):
+        if argv[1] == "--version":
+            return _completed(argv, stderr="ERROR: Missing file to open\n", returncode=1)
+        if argv[1] == "-version":
+            return _completed(argv, stderr="radare2 6.2.4 +0 abi:152 @ darwin-arm_64\n")
+        raise AssertionError(f"unexpected flag {argv[1]}")
+
+    monkeypatch.setattr(detectors.subprocess, "run", fake_run)
+    assert detectors._probe_version("radare2") == "radare2 6.2.4 +0 abi:152 @ darwin-arm_64"
+
+
 def test_probe_version_uses_first_working_version_flag(monkeypatch) -> None:
     def fake_run(argv, **_kwargs):
         if argv[1] == "--version":

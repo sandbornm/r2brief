@@ -389,7 +389,7 @@ def _compact_tool_blob(name: str, payload: dict[str, Any]) -> dict[str, Any]:
                     "size": func.get("size"),
                 }
             )
-        return {
+        result = {
             "info": payload.get("info"),
             "imports": _list(payload.get("imports"))[:_MAX_IMPORTS],
             "strings": _list(payload.get("strings"))[:_MAX_STRINGS],
@@ -401,6 +401,9 @@ def _compact_tool_blob(name: str, payload: dict[str, Any]) -> dict[str, Any]:
             "functions": functions,
             "snippets": payload.get("snippets") or [],
         }
+        if payload.get("entry_transfer"):
+            result["entry_transfer"] = payload["entry_transfer"]
+        return result
     if name == "firmware":
         return {
             "top_level_format": payload.get("top_level_format"),

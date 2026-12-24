@@ -62,6 +62,24 @@ Never `decompile 0x0` on the blob. Empty `next_argv` is valid. When
 `handoff.requires_scope=true`, choose one of `scope_options` before a
 generic follow-up. Do not `axt @ sym.imp.*`; that is a sidestep.
 
+For Mach-O and Windows PE, `handoff.next_step` can name one static target to
+inspect. It gives the entry address, the direct call or entry jump that
+supports the step, and its target address in the same executable section.
+`result_ref` points to the transfer in the quick scan. `evidence_refs` links
+to the recorded radare2 output when available. Use `target_addr` to inspect
+that code without running the binary. This field can be absent when the scan
+cannot support a step or already has a verification command to suggest.
+
+On arm64 macOS with radare2 installed, run the Mach-O pair and the pinned
+Windows sample from the checkout. The test compiles the pair and checks the
+Windows archive against the corpus manifest before reading it.
+
+```bash
+python3 scripts/corpus_intake.py --output /tmp/r2b-handoff-corpus fetch fzf-0.75.0-windows-amd64
+R2B_FZF_ARCHIVE=/tmp/r2b-handoff-corpus/fzf-0.75.0-windows_amd64.zip \
+  uv run --extra r2 pytest tests/integration/test_entry_handoff.py
+```
+
 ```bash
 r2b brief BIN --quick --json | jq -r '.handoff.next_argv[]'
 ```

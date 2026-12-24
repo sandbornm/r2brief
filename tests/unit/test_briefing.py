@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from r2b.analysis.briefing import (
     BRIEFING_SCHEMA_VERSION,
     HANDOFF_SCHEMA_VERSION,
@@ -407,6 +409,45 @@ def test_handoff_entry_only_elf_has_empty_next_argv(tmp_path: Path) -> None:
     briefing = build_briefing(analysis)
     assert briefing["handoff"]["next_argv"] == []
     assert briefing["handoff"]["regions"][0]["addr"]
+
+
+@pytest.mark.parametrize(
+    ("binary_format", "transfer", "site"),
+    [("macho", "call", "0x1008"), ("pe", "jump", "0x1000")],
+)
+def test_handoff_offers_one_evidence_backed_entry_step(binary_format: str, transfer: str, site: str) -> None:
+    action = {"sequence": 1, "adapter": "radare2", "result_ref": "/quick_scan/radare2", "output_sha256": "a" * 64}
+    analysis = {
+        "binary": "sample",
+        "quick_scan": {
+            "binary_format": {"format": binary_format},
+            "radare2": {
+                "entry_function": {"name": "entry", "offset": 0x1000},
+                "entry_disassembly": "0x1000  entry instruction",
+                "entry_transfer": {
+                    "entry_addr": "0x1000",
+                    "instruction_addr": site,
+                    "target_addr": "0x1010",
+                    "transfer": transfer,
+                },
+            },
+        },
+        "provenance": {"actions": [action]},
+    }
+    briefing = build_briefing(analysis)
+    assert briefing["handoff"]["next_step"] == {
+        "kind": "inspect_direct_target",
+        "region_id": "entry:entry",
+        "entry_addr": "0x1000",
+        "instruction_addr": site,
+        "target_addr": "0x1010",
+        "transfer": transfer,
+        "result_ref": "/quick_scan/radare2/entry_transfer",
+        "evidence_refs": [{"action": 1, "result_ref": action["result_ref"], "output_sha256": "a" * 64}],
+    }
+    assert briefing["handoff"]["next_argv"] == []
+    briefing["subject"]["triage_scope"] = "broad"
+    assert "next_step" not in build_handoff(briefing)
 
 
 def test_handoff_strcpy_only_does_not_loop_brief(tmp_path: Path) -> None:

@@ -302,11 +302,56 @@ class Radare2Adapter:
         listing = cls._function_listing(session, addr)
         return {"name": name, "offset": addr}, listing or None
 
+    @classmethod
+    def _entry_transfer(cls, session: Any, entry: int, sections: list[Any]) -> dict[str, str] | None:
+        for section in sections:
+            if not isinstance(section, dict) or "x" not in str(section.get("perm") or ""):
+                continue
+            start = section.get("vaddr")
+            size = section.get("size")
+            virtual_size = section.get("vsize", size)
+            if not all(type(value) is int for value in (start, size, virtual_size)):
+                continue
+            end = start + min(size, virtual_size)
+            if start <= entry < end:
+                break
+        else:
+            return None
+
+        try:
+            ops = cls._cmdj(session, f"pdj 16 @ {entry:#x}")
+        except Exception:
+            _LOGGER.debug("Could not read entry instructions at %#x", entry, exc_info=True)
+            return None
+        if not isinstance(ops, list):
+            return None
+        for op in ops[:16]:
+            if not isinstance(op, dict) or op.get("fcn_addr") != entry or op.get("reloc"):
+                continue
+            address = op.get("addr", op.get("offset"))
+            target = op.get("jump")
+            kind = op.get("type")
+            if kind != "call" and not (kind == "jmp" and address == entry):
+                continue
+            if type(address) is not int or type(target) is not int:
+                continue
+            if not (start <= address < end and start <= target < end) or target in (entry, address):
+                continue
+            return {
+                "entry_addr": hex(entry),
+                "instruction_addr": hex(address),
+                "target_addr": hex(target),
+                "transfer": "call" if kind == "call" else "jump",
+            }
+        return None
+
     def quick_scan(self, binary: Path) -> dict[str, object]:
         if not self.is_available():
             raise AdapterUnavailable("radare2 is not available on this system")
 
         session = self._open(binary)
+        commands = ["ij", "iHj", "iij", "izj", "iSj", "isj", "iej", "af", "pdf"]
+        entry_transfer = None
         try:
             info = self._cmdj(session, "ij") or {}
             headers = self._cmdj(session, "iHj") or []
@@ -320,6 +365,17 @@ class Radare2Adapter:
                 symbols if isinstance(symbols, list) else [],
                 entry_points if isinstance(entry_points, list) else [],
             )
+            bin_info = info.get("bin") if isinstance(info, dict) else None
+            entry = entry_function and entry_function.get("offset")
+            if (
+                isinstance(bin_info, dict)
+                and bin_info.get("bintype") in ("mach0", "pe")
+                and type(entry) is int
+                and entry > 0
+                and isinstance(sections, list)
+            ):
+                commands.append("pdj")
+                entry_transfer = self._entry_transfer(session, entry, sections)
             try:
                 decompilers = self._decompiler_caps(session)
             except Exception:
@@ -332,7 +388,7 @@ class Radare2Adapter:
 
         symbol_list = symbols if isinstance(symbols, list) else []
         string_list = strings if isinstance(strings, list) else []
-        return {
+        result: dict[str, object] = {
             "info": info,
             "headers": headers,
             "imports": imports if isinstance(imports, list) else [],
@@ -348,8 +404,11 @@ class Radare2Adapter:
                 "r2ghidra": decompilers.r2ghidra,
                 "r2dec": decompilers.r2dec,
             },
-            "commands": ["ij", "iHj", "iij", "izj", "iSj", "isj", "iej", "af", "pdf"],
+            "commands": commands,
         }
+        if entry_transfer:
+            result["entry_transfer"] = entry_transfer
+        return result
 
     def verify_scan(self, binary: Path, imports: list[str]) -> list[dict[str, Any]]:
         """Resolve the first argument at every call site of ``imports``.

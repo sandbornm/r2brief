@@ -5,6 +5,57 @@ Version source of truth: `pyproject.toml`. GitHub Releases are tags `vX.Y.Z`.
 
 ## Unreleased
 
+- Stripped Rust ARM ranking is back to user code first. On fd-find 10.5.2
+  for aarch64 (`strip` and `cargostrip`), user-code p@5/p@10 goes from
+  0.2/0.2 to 1.0/0.8. The causes: std's vendored `/rust/deps/` crates
+  counted as user crates. Callee-saved spills after `stp x29, x30` ended
+  the prologue, so the following `sub sp, sp` was taken as a second
+  function start. The epilogue `sub sp, x29, #imm` was taken as a start
+  too. The user-main scan stopped before the `lang_start` pointer load in
+  an LTO-inlined C `main`. A path-referencing function that user main
+  also calls now gets a one-time +4. Thumb `sub sp, #imm` still starts a
+  function. Static analysis only, no model.
+- Rust triage no longer reads the ELF and program headers as program
+  data. A load through a stale small register could read `e_shoff` from
+  the mapped ELF header. When that value matched a panic Location, it
+  counted as a false registry ref and dropped `fd::run` out of the top
+  10. That happened on the CI build of fd (p@10 0.7) but not on local
+  builds, whose file size differs.
+- v0 demangling rejects malformed punycode instead of publishing a
+  `-tail` spelling, so `pretty_symbol` keeps the raw name.
+- A short ELF read (file ends before a section's declared size) raises
+  `ElfShortRead` instead of returning a short slice. Rust triage drops
+  that section and keeps going.
+- Extractor sandbox: added a test pinning that a tool symlink to `$HOME`,
+  `/`, `/tmp`, or `/var/tmp` binds neither the link nor its target. This
+  already held on `main`, so there is no behavior change.
+- CI job `Stripped Rust eval (fd aarch64)` builds fd-find 10.5.2 for
+  aarch64 (pinned crate, rustc 1.93.0, no committed binaries), derives
+  per-function truth from a byte-identical symbolized twin, and reports
+  user-code p@5/p@10 for `r2b brief --quick` on the `strip` and
+  `cargostrip` variants in the job summary. p@k always divides by k. It
+  fails only on a drop of more than one hit below
+  `scripts/rust_eval/baseline.json`, which is set to 1.0/0.8 for both
+  variants. The job also fails if truth has no `fd` functions. The
+  binaries, truth, and results are kept as a 3-day artifact.
+- `r2b brief` on a stripped Rust ARM ELF adds a `rust` object
+  (`rustc_version`, `rustc_commit`, `user_crates`, `user_main`,
+  `entry_chain`, `functions`) and ranks user functions, with real
+  addresses, above entry and imports. Recovery is static. It follows
+  the `lang_start` pointer, reads panic `Location` paths, and an in-tree
+  demangler. Non-Rust binaries are unchanged. `handoff.decompile_addrs`
+  is still not a decompile queue. Review follow-ups: consecutive PAC
+  prologues are one function start, AArch64 ADR uses the absolute
+  Capstone operand, callee discovery stops at `ret`, Thumb-2 Linux is
+  decoded as Thumb, and a bad mangled name can no longer abort
+  `build_briefing`. The extractor sandbox binds the tool itself, not a
+  home directory.
+  Later review follow-ups: AArch64 `stp`/`ldp` uses a 4-byte stride for `w`
+  registers and honors post-index writeback; the extractor sandbox never
+  binds a symlink whose resolved target is denylisted; a spent ELF read
+  budget raises instead of returning a short or empty read, and optional
+  Rust triage records a skip note rather than aborting the briefing; v0
+  punycode keeps underscores in the ASCII prefix (`α_ω`).
 - Briefing `next_steps` / import `next_actions` emit `r2b verify` /
   `r2b decompile`, not `r2 axt`. `handoff.named_imports` lists buffer
   imports that verify can take without auto-queueing them on `next_argv`.

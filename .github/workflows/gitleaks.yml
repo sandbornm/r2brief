@@ -40,5 +40,5 @@ jobs:
             --config "$RUNNER_TEMP/gitleaks.toml" \
             --gitleaks-ignore-path "$RUNNER_TEMP/gitleaks-ignore" \
             --ignore-gitleaks-allow \
-            --log-opts="--full-history --diff-merges=separate --all" \
+            --log-opts="--full-history --diff-merges=separate --text HEAD" \
             .

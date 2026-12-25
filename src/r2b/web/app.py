@@ -196,9 +196,14 @@ def _find_stale_checkout_dist(frontend_dir: Path, dist_dir: Path) -> Optional[Pa
 
     for watched_dir in (frontend_dir / "src", frontend_dir / "public"):
         if watched_dir.is_dir():
+            try:
+                if watched_dir.stat().st_mtime > dist_mtime:
+                    return watched_dir
+            except OSError:
+                pass
             for candidate in watched_dir.rglob("*"):
                 try:
-                    if candidate.is_file() and candidate.stat().st_mtime > dist_mtime:
+                    if candidate.stat().st_mtime > dist_mtime:
                         return candidate
                 except OSError:
                     continue

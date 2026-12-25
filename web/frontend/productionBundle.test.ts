@@ -1,11 +1,25 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 
 const root = process.cwd();
 const viteBin = path.join(root, 'node_modules', 'vite', 'bin', 'vite.js');
+
+function resolveEntryFromHtml(outDir: string, html: string): string {
+  const match = html.match(/<script[^>]*\btype=["']module["'][^>]*\bsrc=["']([^"']+)["'][^>]*>/i)
+    ?? html.match(/<script[^>]*\bsrc=["']([^"']+)["'][^>]*\btype=["']module["'][^>]*>/i);
+  if (!match) {
+    throw new Error('Generated index.html is missing a module script entry');
+  }
+  const relativeSrc = match[1].replace(/^\/+/, '');
+  const entryPath = path.resolve(outDir, relativeSrc);
+  if (!existsSync(entryPath)) {
+    throw new Error(`Generated index.html references missing entry script: ${match[1]}`);
+  }
+  return entryPath;
+}
 
 async function waitForCondition(predicate: () => boolean, timeoutMs = 4000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -18,6 +32,23 @@ async function waitForCondition(predicate: () => boolean, timeoutMs = 4000): Pro
 }
 
 describe('production bundle', () => {
+  it('rejects broken or missing module script references in index.html', () => {
+    const tmpDir = mkdtempSync(path.join(root, 'node_modules', '.r2b-html-check-'));
+    try {
+      expect(() => resolveEntryFromHtml(tmpDir, '<!doctype html><html><body></body></html>')).toThrow(
+        /missing a module script entry/i,
+      );
+      expect(() =>
+        resolveEntryFromHtml(
+          tmpDir,
+          '<!doctype html><html><head><script type="module" src="/assets/does-not-exist.js"></script></head></html>',
+        ),
+      ).toThrow(/missing entry script/i);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it('keeps production React in react-vendor and mounts shell + lazy views without runtime errors', async () => {
     const outDir = mkdtempSync(path.join(root, 'node_modules', '.r2b-prod-bundle-'));
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -91,17 +122,18 @@ describe('production bundle', () => {
         stdio: 'pipe',
       });
 
+      const indexHtml = readFileSync(path.join(outDir, 'index.html'), 'utf8');
+      const entryPath = resolveEntryFromHtml(outDir, indexHtml);
+
       const assetsDir = path.join(outDir, 'assets');
       const jsFiles = readdirSync(assetsDir).filter((file) => file.endsWith('.js'));
       const reactChunk = jsFiles.find((file) => file.startsWith('react-vendor-'));
       const muiChunk = jsFiles.find((file) => file.startsWith('mui-vendor-'));
       const markdownChunk = jsFiles.find((file) => file.startsWith('markdown-vendor-'));
-      const entryChunk = jsFiles.find((file) => file.startsWith('index-'));
 
       expect(reactChunk).toBeDefined();
       expect(muiChunk).toBeDefined();
       expect(markdownChunk).toBeDefined();
-      expect(entryChunk).toBeDefined();
 
       const reactCode = readFileSync(path.join(assetsDir, reactChunk!), 'utf8');
       const muiCode = readFileSync(path.join(assetsDir, muiChunk!), 'utf8');
@@ -114,13 +146,12 @@ describe('production bundle', () => {
       expect(markdownCode).not.toContain('react.transitional.element');
 
       document.body.innerHTML = '<div id="root"></div>';
-      await import(/* @vite-ignore */ pathToFileURL(path.join(assetsDir, entryChunk!)).href);
+      await import(/* @vite-ignore */ pathToFileURL(entryPath).href);
 
       await waitForCondition(() => (document.getElementById('root')?.textContent ?? '').includes('sample.elf'));
       const rootEl = document.getElementById('root');
       expect(rootEl?.textContent ?? '').toContain('r2brief');
 
-      // Exercise lazy HelpGuide chunk.
       const helpBtn = Array.from(document.querySelectorAll('button')).find((btn) =>
         (btn.getAttribute('aria-label') || btn.textContent || '').includes('How this works'),
       );
@@ -129,7 +160,6 @@ describe('production bundle', () => {
       await waitForCondition(() => (document.body.textContent ?? '').includes('Binary plus thesis'));
       expect(document.body.textContent ?? '').toContain('Binary plus thesis');
 
-      // Exercise lazy ChatPanel + markdown-vendor chunk.
       const closeHelpBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Close help"]');
       closeHelpBtn?.click();
       const sessionNode = Array.from(document.querySelectorAll('button, [role="button"]')).find((el) =>

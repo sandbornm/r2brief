@@ -54,30 +54,31 @@ export default defineConfig(({ mode }) => {
   build: {
     outDir: 'dist',
     emptyOutDir: true,
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        manualChunks(id) {
-          const normalizedId = id.replace(/\\/g, '/');
-          if (
-            normalizedId.includes('/node_modules/react/') ||
-            normalizedId.includes('/node_modules/react-dom/') ||
-            normalizedId.includes('/node_modules/scheduler/')
-          ) {
-            return 'react-vendor';
-          }
-          if (
-            normalizedId.includes('/node_modules/@mui/') ||
-            normalizedId.includes('/node_modules/@emotion/') ||
-            normalizedId.includes('/node_modules/react-is/')
-          ) {
-            return 'mui-vendor';
-          }
-          if (normalizedId.includes('/node_modules/@codemirror/') || normalizedId.includes('/node_modules/@lezer/')) {
-            return 'codemirror-vendor';
-          }
-          if (normalizedId.includes('/node_modules/react-markdown/') || normalizedId.includes('/node_modules/remark-gfm/')) {
-            return 'markdown-vendor';
-          }
+        codeSplitting: {
+          groups: [
+            {
+              name: 'react-vendor',
+              priority: 40,
+              test: /[\\/]node_modules[\\/](react|react-dom|scheduler|react-is)[\\/]/,
+            },
+            {
+              name: 'mui-vendor',
+              priority: 30,
+              test: /[\\/]node_modules[\\/](@mui|@emotion)[\\/]/,
+            },
+            {
+              name: 'codemirror-vendor',
+              priority: 20,
+              test: /[\\/]node_modules[\\/](@codemirror|@lezer)[\\/]/,
+            },
+            {
+              name: 'markdown-vendor',
+              priority: 10,
+              test: /[\\/]node_modules[\\/](react-markdown|remark-gfm)[\\/]/,
+            },
+          ],
         },
       },
     },

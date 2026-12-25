@@ -1,0 +1,53 @@
+"""Unit tests for stale checkout frontend bundle detection."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from r2b.web.app import _find_stale_checkout_dist
+
+
+def _touch(path: Path, mtime: float) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("x", encoding="utf-8")
+    os.utime(path, (mtime, mtime))
+
+
+def test_fresh_checkout_dist_returns_none(tmp_path: Path) -> None:
+    frontend = tmp_path / "web" / "frontend"
+    dist = frontend / "dist"
+    _touch(frontend / "package.json", 100.0)
+    _touch(frontend / "src" / "App.tsx", 120.0)
+    _touch(dist / "index.html", 200.0)
+
+    assert _find_stale_checkout_dist(frontend, dist) is None
+
+
+def test_stale_when_manifest_newer_than_dist(tmp_path: Path) -> None:
+    frontend = tmp_path / "web" / "frontend"
+    dist = frontend / "dist"
+    _touch(dist / "index.html", 100.0)
+    pkg = frontend / "package.json"
+    _touch(pkg, 200.0)
+
+    assert _find_stale_checkout_dist(frontend, dist) == pkg
+
+
+def test_stale_when_source_file_newer_than_dist(tmp_path: Path) -> None:
+    frontend = tmp_path / "web" / "frontend"
+    dist = frontend / "dist"
+    _touch(frontend / "package.json", 100.0)
+    _touch(dist / "index.html", 150.0)
+    app_tsx = frontend / "src" / "components" / "ToolStatusBar.tsx"
+    _touch(app_tsx, 250.0)
+
+    assert _find_stale_checkout_dist(frontend, dist) == app_tsx
+
+
+def test_missing_dist_index_returns_none(tmp_path: Path) -> None:
+    frontend = tmp_path / "web" / "frontend"
+    dist = frontend / "dist"
+    _touch(frontend / "package.json", 200.0)
+
+    assert _find_stale_checkout_dist(frontend, dist) is None

@@ -169,6 +169,41 @@ def _sha256_file(path: Path, chunk_size: int = 1024 * 1024) -> str:
     return digest.hexdigest()
 
 
+
+def _find_stale_checkout_dist(frontend_dir: Path, dist_dir: Path) -> Optional[Path]:
+    """Return the first frontend manifest/source file newer than dist/index.html, if any."""
+    index_html = dist_dir / "index.html"
+    if not index_html.is_file():
+        return None
+    try:
+        dist_mtime = index_html.stat().st_mtime
+    except OSError:
+        return None
+
+    watched_files = (
+        frontend_dir / "package.json",
+        frontend_dir / "package-lock.json",
+        frontend_dir / "vite.config.ts",
+        frontend_dir / "index.html",
+    )
+    for candidate in watched_files:
+        try:
+            if candidate.is_file() and candidate.stat().st_mtime > dist_mtime:
+                return candidate
+        except OSError:
+            continue
+
+    src_dir = frontend_dir / "src"
+    if src_dir.is_dir():
+        for candidate in src_dir.rglob("*"):
+            try:
+                if candidate.is_file() and candidate.stat().st_mtime > dist_mtime:
+                    return candidate
+            except OSError:
+                continue
+    return None
+
+
 def create_app(config_path: Optional[Path] = None) -> Flask:
     state: AppState = build_state(config_path)
     if state.chat_dao is None:
@@ -193,6 +228,14 @@ def create_app(config_path: Optional[Path] = None) -> Flask:
         )
     else:
         app = Flask(__name__)
+    if dist_dir == checkout_dist:
+        stale_source = _find_stale_checkout_dist(checkout_dist.parent, checkout_dist)
+        if stale_source is not None:
+            app.logger.warning(
+                "Frontend bundle in %s is older than %s; run 'cd web/frontend && npm ci && npm run build' to rebuild.",
+                checkout_dist,
+                stale_source.relative_to(checkout_dist.parent),
+            )
     max_upload_bytes = _parse_size_bytes(state.config.analysis.max_binary_size)
     app.config["MAX_CONTENT_LENGTH"] = max_upload_bytes
 

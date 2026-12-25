@@ -25,10 +25,24 @@ def _record_build(frontend: Path, dist: Path) -> None:
     _write(dist / ".build-fingerprint.json", json.dumps({"fingerprint": fp}))
 
 
+def test_fingerprint_matches_vite_plugin_contract_vector(tmp_path: Path) -> None:
+    frontend = tmp_path / "web" / "frontend"
+    _write(frontend / "package.json", '{"name":"t"}')
+    _write(frontend / "tsconfig.json", '{"compilerOptions":{}}')
+    _write(frontend / "src" / "App.tsx", "export const v = 1;")
+
+    # Identical fixture & digest asserted in web/frontend/productionBundle.test.ts.
+    assert (
+        _compute_frontend_fingerprint(frontend)
+        == "91823c830d6088dbc77fb304f80f356106ee6eabc5990197b510a28b7c60a3f0"
+    )
+
+
 def test_fresh_checkout_dist_returns_none(tmp_path: Path) -> None:
     frontend = tmp_path / "web" / "frontend"
     dist = frontend / "dist"
     _write(frontend / "package.json", "{}")
+    _write(frontend / "tsconfig.json", "{}")
     _write(frontend / "muiIconRewrite.ts", "export {}")
     _write(frontend / "public" / "favicon.svg", "<svg/>")
     _write(frontend / "src" / "App.tsx", "export default function App() {}")
@@ -56,6 +70,16 @@ def test_stale_when_content_changes_with_backdated_mtime(tmp_path: Path) -> None
     assert _find_stale_checkout_dist(frontend, dist) is None
 
     _write(app_tsx, "export const v = 2;", mtime=50.0)
+    assert _find_stale_checkout_dist(frontend, dist) == "frontend inputs changed since dist was built"
+
+
+def test_stale_when_tsconfig_changes(tmp_path: Path) -> None:
+    frontend = tmp_path / "web" / "frontend"
+    dist = frontend / "dist"
+    _write(frontend / "tsconfig.json", '{"compilerOptions":{}}')
+    _record_build(frontend, dist)
+
+    _write(frontend / "tsconfig.json", '{"compilerOptions":{"useDefineForClassFields":false}}')
     assert _find_stale_checkout_dist(frontend, dist) == "frontend inputs changed since dist was built"
 
 
@@ -87,6 +111,16 @@ def test_stale_when_fingerprint_missing(tmp_path: Path) -> None:
     _write(dist / "index.html", "<!doctype html>")
 
     assert _find_stale_checkout_dist(frontend, dist) == "missing build fingerprint"
+
+
+def test_stale_when_fingerprint_json_malformed(tmp_path: Path) -> None:
+    frontend = tmp_path / "web" / "frontend"
+    dist = frontend / "dist"
+    _write(frontend / "package.json", "{}")
+    _write(dist / "index.html", "<!doctype html>")
+    _write(dist / ".build-fingerprint.json", '{"fingerprint": ')
+
+    assert _find_stale_checkout_dist(frontend, dist) == "invalid build fingerprint"
 
 
 def test_missing_dist_index_returns_none(tmp_path: Path) -> None:

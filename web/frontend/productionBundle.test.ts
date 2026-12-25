@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
+import { computeFrontendFingerprint, frontendBuildFingerprint } from './frontendFingerprint';
 
 const root = process.cwd();
 const viteBin = path.join(root, 'node_modules', 'vite', 'bin', 'vite.js');
@@ -59,6 +60,40 @@ describe('production bundle', () => {
       expect(() => extractBodyFromHtml('<!doctype html><html><body><div>no root</div></body></html>')).toThrow(
         /missing #root mount element/i,
       );
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('captures fingerprint at buildStart so mid-build edits do not certify stale output and hashes tsconfig.json', () => {
+    const tmpDir = mkdtempSync(path.join(root, 'node_modules', '.r2b-fp-check-'));
+    try {
+      mkdirSync(path.join(tmpDir, 'src'), { recursive: true });
+      writeFileSync(path.join(tmpDir, 'package.json'), '{"name":"t"}');
+      writeFileSync(path.join(tmpDir, 'tsconfig.json'), '{"compilerOptions":{}}');
+      writeFileSync(path.join(tmpDir, 'src', 'App.tsx'), 'export const v = 1;');
+
+      const expectedBefore = computeFrontendFingerprint(tmpDir);
+      // Shared contract digest verified identically by Python unit tests.
+      expect(expectedBefore).toBe('91823c830d6088dbc77fb304f80f356106ee6eabc5990197b510a28b7c60a3f0');
+
+      const plugin = frontendBuildFingerprint(tmpDir);
+      plugin.buildStart();
+
+      // Simulate a source edit occurring after buildStart / transform but before bundle emission.
+      writeFileSync(path.join(tmpDir, 'src', 'App.tsx'), 'export const v = 2;');
+      const emitted: Array<{ fileName: string; source: string }> = [];
+      plugin.generateBundle.call({ emitFile: (asset) => emitted.push(asset) });
+
+      expect(emitted).toHaveLength(1);
+      const parsed = JSON.parse(emitted[0].source) as { fingerprint: string };
+      expect(parsed.fingerprint).toBe(expectedBefore);
+      expect(parsed.fingerprint).not.toBe(computeFrontendFingerprint(tmpDir));
+
+      // Verify tsconfig.json edit changes the fingerprint.
+      const beforeTsconfig = computeFrontendFingerprint(tmpDir);
+      writeFileSync(path.join(tmpDir, 'tsconfig.json'), '{"compilerOptions":{"useDefineForClassFields":false}}');
+      expect(computeFrontendFingerprint(tmpDir)).not.toBe(beforeTsconfig);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }

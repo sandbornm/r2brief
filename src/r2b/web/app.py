@@ -176,6 +176,7 @@ _FRONTEND_WATCHED_FILES = (
     "muiIconRewrite.ts",
     "package-lock.json",
     "package.json",
+    "tsconfig.json",
     "vite.config.ts",
 )
 _FRONTEND_WATCHED_DIRS = ("public", "src")
@@ -217,14 +218,17 @@ def _find_stale_checkout_dist(frontend_dir: Path, dist_dir: Path) -> Optional[st
         fp_path = dist_dir / _FRONTEND_FINGERPRINT_FILE
         if not fp_path.is_file():
             return "missing build fingerprint"
-        payload = json.loads(fp_path.read_text(encoding="utf-8"))
+        try:
+            payload = json.loads(fp_path.read_text(encoding="utf-8"))
+        except ValueError:
+            return "invalid build fingerprint"
         recorded = payload.get("fingerprint") if isinstance(payload, dict) else None
         if not isinstance(recorded, str) or not recorded:
             return "invalid build fingerprint"
         if recorded != _compute_frontend_fingerprint(frontend_dir):
             return "frontend inputs changed since dist was built"
         return None
-    except (OSError, ValueError):
+    except OSError:
         return None
 
 

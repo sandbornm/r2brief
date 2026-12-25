@@ -2,35 +2,59 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 
 const root = process.cwd();
 const viteBin = path.join(root, 'node_modules', 'vite', 'bin', 'vite.js');
 
-function extractBodyFromHtml(html: string): string {
-  const match = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
-  if (!match) {
-    throw new Error('Generated index.html is missing a <body> element');
-  }
-  const bodyHtml = match[1].trim();
-  if (!/<[^>]+\bid=["']root["'][^>]*>/i.test(bodyHtml)) {
+function parseEmittedHtml(outDir: string, html: string): { bodyHtml: string; entryPath: string } {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  if (!doc.body || !doc.body.querySelector('#root')) {
     throw new Error('Generated index.html body is missing #root mount element');
   }
-  return bodyHtml;
-}
-
-function resolveEntryFromHtml(outDir: string, html: string): string {
-  const match = html.match(/<script[^>]*\btype=["']module["'][^>]*\bsrc=["']([^"']+)["'][^>]*>/i)
-    ?? html.match(/<script[^>]*\bsrc=["']([^"']+)["'][^>]*\btype=["']module["'][^>]*>/i);
-  if (!match) {
+  const script = doc.querySelector('script[type="module"][src]');
+  const src = script?.getAttribute('src')?.trim();
+  if (!src) {
     throw new Error('Generated index.html is missing a module script entry');
   }
-  const relativeSrc = match[1].replace(/^\/+/, '');
+  const relativeSrc = src.replace(/^\/+/, '');
   const entryPath = path.resolve(outDir, relativeSrc);
   if (!existsSync(entryPath)) {
-    throw new Error(`Generated index.html references missing entry script: ${match[1]}`);
+    throw new Error(`Generated index.html references missing entry script: ${src}`);
   }
-  return entryPath;
+  return { bodyHtml: doc.body.innerHTML.trim(), entryPath };
+}
+
+function collectStaticImportTargets(assetsDir: string, startFile: string): Set<string> {
+  const visited = new Set<string>();
+  const queue = [startFile];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    const fullPath = path.join(assetsDir, current);
+    if (!existsSync(fullPath)) {
+      continue;
+    }
+    const code = readFileSync(fullPath, 'utf8');
+    const source = ts.createSourceFile(current, code, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS);
+    for (const stmt of source.statements) {
+      let specifier: string | null = null;
+      if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
+        specifier = stmt.moduleSpecifier.text;
+      } else if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier)) {
+        specifier = stmt.moduleSpecifier.text;
+      }
+      if (!specifier || !specifier.startsWith('.')) {
+        continue;
+      }
+      const target = path.basename(path.resolve(assetsDir, specifier));
+      if (!visited.has(target)) {
+        visited.add(target);
+        queue.push(target);
+      }
+    }
+  }
+  return visited;
 }
 
 async function waitForCondition(predicate: () => boolean, timeoutMs = 4000): Promise<void> {
@@ -44,27 +68,30 @@ async function waitForCondition(predicate: () => boolean, timeoutMs = 4000): Pro
 }
 
 describe('production bundle', () => {
-  it('rejects broken or missing module script and root references in index.html', () => {
+  it('rejects missing #root, data-src, or missing module script references in index.html', () => {
     const tmpDir = mkdtempSync(path.join(root, 'node_modules', '.r2b-html-check-'));
     try {
-      expect(() => resolveEntryFromHtml(tmpDir, '<!doctype html><html><body></body></html>')).toThrow(
-        /missing a module script entry/i,
-      );
-      expect(() =>
-        resolveEntryFromHtml(
-          tmpDir,
-          '<!doctype html><html><head><script type="module" src="/assets/does-not-exist.js"></script></head></html>',
-        ),
-      ).toThrow(/missing entry script/i);
-      expect(() => extractBodyFromHtml('<!doctype html><html><body><div>no root</div></body></html>')).toThrow(
+      expect(() => parseEmittedHtml(tmpDir, '<!doctype html><html><body><div>no root</div></body></html>')).toThrow(
         /missing #root mount element/i,
       );
+      expect(() =>
+        parseEmittedHtml(
+          tmpDir,
+          '<!doctype html><html><head><script type="module" data-src="/assets/index.js"></script></head><body><div id="root"></div></body></html>',
+        ),
+      ).toThrow(/missing a module script entry/i);
+      expect(() =>
+        parseEmittedHtml(
+          tmpDir,
+          '<!doctype html><html><head><script type="module" src="/assets/does-not-exist.js"></script></head><body><div id="root"></div></body></html>',
+        ),
+      ).toThrow(/missing entry script/i);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
-  it('keeps production React in react-vendor and mounts shell + lazy views without runtime errors', async () => {
+  it('keeps production React in react-vendor, isolates CodeMirror, and mounts shell + lazy views cleanly', async () => {
     const outDir = mkdtempSync(path.join(root, 'node_modules', '.r2b-prod-bundle-'));
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const fetchStub = vi.fn(async (input: RequestInfo | URL) => {
@@ -147,28 +174,39 @@ describe('production bundle', () => {
       });
 
       const indexHtml = readFileSync(path.join(outDir, 'index.html'), 'utf8');
-      const bodyHtml = extractBodyFromHtml(indexHtml);
-      const entryPath = resolveEntryFromHtml(outDir, indexHtml);
+      const { bodyHtml, entryPath } = parseEmittedHtml(outDir, indexHtml);
+      const entryFile = path.basename(entryPath);
 
       const assetsDir = path.join(outDir, 'assets');
       const jsFiles = readdirSync(assetsDir).filter((file) => file.endsWith('.js'));
       const reactChunk = jsFiles.find((file) => file.startsWith('react-vendor-'));
       const muiChunk = jsFiles.find((file) => file.startsWith('mui-vendor-'));
       const markdownChunk = jsFiles.find((file) => file.startsWith('markdown-vendor-'));
+      const codemirrorChunk = jsFiles.find((file) => file.startsWith('codemirror-vendor-'));
 
       expect(reactChunk).toBeDefined();
       expect(muiChunk).toBeDefined();
       expect(markdownChunk).toBeDefined();
+      expect(codemirrorChunk).toBeDefined();
 
       const reactCode = readFileSync(path.join(assetsDir, reactChunk!), 'utf8');
       const muiCode = readFileSync(path.join(assetsDir, muiChunk!), 'utf8');
       const markdownCode = readFileSync(path.join(assetsDir, markdownChunk!), 'utf8');
+      const codemirrorCode = readFileSync(path.join(assetsDir, codemirrorChunk!), 'utf8');
 
       expect(reactCode).toContain('react.transitional.element');
       expect(reactCode).toContain('react.dev/errors/');
-      expect(reactCode).not.toMatch(/from["']\.\/(?:mui|markdown)-vendor-/);
       expect(muiCode).not.toContain('react.transitional.element');
       expect(markdownCode).not.toContain('react.transitional.element');
+      expect(codemirrorCode).toContain('cm-editor');
+
+      const reactStaticDeps = collectStaticImportTargets(assetsDir, reactChunk!);
+      expect(reactStaticDeps.has(muiChunk!)).toBe(false);
+      expect(reactStaticDeps.has(markdownChunk!)).toBe(false);
+      expect(reactStaticDeps.has(codemirrorChunk!)).toBe(false);
+
+      const entryStaticDeps = collectStaticImportTargets(assetsDir, entryFile);
+      expect(entryStaticDeps.has(codemirrorChunk!)).toBe(false);
 
       document.body.innerHTML = bodyHtml;
       await import(/* @vite-ignore */ pathToFileURL(entryPath).href);

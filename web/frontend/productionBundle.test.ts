@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -38,6 +39,14 @@ function parseEmittedHtml(
   const baseHref = doc.querySelector('base[href]')?.getAttribute('href')?.trim();
   const baseUrl = baseHref ? new URL(baseHref, `${PAGE_ORIGIN}/`).toString() : `${PAGE_ORIGIN}/`;
   const entryPath = resolveSameOriginAsset(outDir, src, baseUrl);
+  const integrity = script?.getAttribute('integrity')?.trim();
+  if (integrity) {
+    const [alg, expectedHash] = integrity.split('-', 2);
+    const actualHash = createHash(alg).update(readFileSync(entryPath)).digest('base64');
+    if (actualHash !== expectedHash) {
+      throw new Error(`Generated index.html entry script failed integrity check: ${integrity}`);
+    }
+  }
   const preloadedFiles = Array.from(doc.querySelectorAll('link[rel="modulepreload"][href]'))
     .map((el) => el.getAttribute('href')?.trim())
     .filter((href): href is string => Boolean(href))
@@ -45,7 +54,7 @@ function parseEmittedHtml(
   return { bodyHtml: doc.body.innerHTML.trim(), entryPath, preloadedFiles };
 }
 
-function extractModuleSpecifiers(filename: string, code: string): string[] {
+function extractStaticSpecifiers(filename: string, code: string): string[] {
   const source = ts.createSourceFile(filename, code, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS);
   const specifiers: string[] = [];
   for (const stmt of source.statements) {
@@ -58,8 +67,26 @@ function extractModuleSpecifiers(filename: string, code: string): string[] {
   return specifiers;
 }
 
+function extractAllSpecifiers(filename: string, code: string): string[] {
+  const source = ts.createSourceFile(filename, code, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS);
+  const specifiers = extractStaticSpecifiers(filename, code);
+  const visit = (node: ts.Node) => {
+    if (
+      ts.isCallExpression(node) &&
+      node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+      node.arguments.length > 0 &&
+      ts.isStringLiteral(node.arguments[0])
+    ) {
+      specifiers.push(node.arguments[0].text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return specifiers;
+}
+
 function assertNoBareSpecifiers(filename: string, code: string): void {
-  for (const specifier of extractModuleSpecifiers(filename, code)) {
+  for (const specifier of extractAllSpecifiers(filename, code)) {
     if (!specifier.startsWith('./') && !specifier.startsWith('../')) {
       throw new Error(`Emitted chunk ${filename} contains bare import specifier: ${specifier}`);
     }
@@ -76,7 +103,7 @@ function collectStaticImportTargets(assetsDir: string, startFile: string): Set<s
       continue;
     }
     const code = readFileSync(fullPath, 'utf8');
-    for (const specifier of extractModuleSpecifiers(current, code)) {
+    for (const specifier of extractStaticSpecifiers(current, code)) {
       if (!specifier.startsWith('./') && !specifier.startsWith('../')) {
         continue;
       }
@@ -132,6 +159,9 @@ describe('production bundle', () => {
         ),
       ).toThrow(/missing entry script/i);
       expect(() => assertNoBareSpecifiers('index.js', 'import dayjs from "dayjs";')).toThrow(
+        /bare import specifier/i,
+      );
+      expect(() => assertNoBareSpecifiers('lazy.js', 'export const load = () => import("dayjs");')).toThrow(
         /bare import specifier/i,
       );
     } finally {

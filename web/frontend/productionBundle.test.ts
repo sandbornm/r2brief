@@ -7,6 +7,18 @@ import { describe, expect, it, vi } from 'vitest';
 const root = process.cwd();
 const viteBin = path.join(root, 'node_modules', 'vite', 'bin', 'vite.js');
 
+function extractBodyFromHtml(html: string): string {
+  const match = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+  if (!match) {
+    throw new Error('Generated index.html is missing a <body> element');
+  }
+  const bodyHtml = match[1].trim();
+  if (!/<[^>]+\bid=["']root["'][^>]*>/i.test(bodyHtml)) {
+    throw new Error('Generated index.html body is missing #root mount element');
+  }
+  return bodyHtml;
+}
+
 function resolveEntryFromHtml(outDir: string, html: string): string {
   const match = html.match(/<script[^>]*\btype=["']module["'][^>]*\bsrc=["']([^"']+)["'][^>]*>/i)
     ?? html.match(/<script[^>]*\bsrc=["']([^"']+)["'][^>]*\btype=["']module["'][^>]*>/i);
@@ -44,6 +56,9 @@ describe('production bundle', () => {
           '<!doctype html><html><head><script type="module" src="/assets/does-not-exist.js"></script></head></html>',
         ),
       ).toThrow(/missing entry script/i);
+      expect(() => extractBodyFromHtml('<!doctype html><html><body><div>no root</div></body></html>')).toThrow(
+        /missing #root mount element/i,
+      );
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -131,7 +146,10 @@ describe('production bundle', () => {
       });
 
       const indexHtml = readFileSync(path.join(outDir, 'index.html'), 'utf8');
+      const bodyHtml = extractBodyFromHtml(indexHtml);
       const entryPath = resolveEntryFromHtml(outDir, indexHtml);
+      const fpRaw = readFileSync(path.join(outDir, '.build-fingerprint.json'), 'utf8');
+      expect((JSON.parse(fpRaw) as { fingerprint?: string }).fingerprint).toMatch(/^[0-9a-f]{64}$/);
 
       const assetsDir = path.join(outDir, 'assets');
       const jsFiles = readdirSync(assetsDir).filter((file) => file.endsWith('.js'));
@@ -153,7 +171,7 @@ describe('production bundle', () => {
       expect(muiCode).not.toContain('react.transitional.element');
       expect(markdownCode).not.toContain('react.transitional.element');
 
-      document.body.innerHTML = '<div id="root"></div>';
+      document.body.innerHTML = bodyHtml;
       await import(/* @vite-ignore */ pathToFileURL(entryPath).href);
 
       await waitForCondition(() => (document.getElementById('root')?.textContent ?? '').includes('sample.elf'));

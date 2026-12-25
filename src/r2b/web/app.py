@@ -170,46 +170,61 @@ def _sha256_file(path: Path, chunk_size: int = 1024 * 1024) -> str:
 
 
 
-def _find_stale_checkout_dist(frontend_dir: Path, dist_dir: Path) -> Optional[Path]:
-    """Return the first frontend input newer than dist/index.html, if any."""
+_FRONTEND_FINGERPRINT_FILE = ".build-fingerprint.json"
+_FRONTEND_WATCHED_FILES = (
+    "index.html",
+    "muiIconRewrite.ts",
+    "package-lock.json",
+    "package.json",
+    "vite.config.ts",
+)
+_FRONTEND_WATCHED_DIRS = ("public", "src")
+
+
+def _compute_frontend_fingerprint(frontend_dir: Path) -> str:
+    """Compute a deterministic SHA-256 fingerprint over frontend build inputs."""
+    rel_paths: list[str] = []
+    for name in _FRONTEND_WATCHED_FILES:
+        candidate = frontend_dir / name
+        if candidate.is_file():
+            rel_paths.append(name)
+    for dir_name in _FRONTEND_WATCHED_DIRS:
+        watched_dir = frontend_dir / dir_name
+        if watched_dir.is_dir():
+            for candidate in watched_dir.rglob("*"):
+                if candidate.is_file():
+                    rel_paths.append(candidate.relative_to(frontend_dir).as_posix())
+    rel_paths.sort()
+
+    digest = hashlib.sha256()
+    for rel in rel_paths:
+        data = (frontend_dir / rel).read_bytes()
+        digest.update(rel.encode("utf-8"))
+        digest.update(bytes([0]))
+        digest.update(str(len(data)).encode("ascii"))
+        digest.update(bytes([0]))
+        digest.update(data)
+        digest.update(bytes([0]))
+    return digest.hexdigest()
+
+
+def _find_stale_checkout_dist(frontend_dir: Path, dist_dir: Path) -> Optional[str]:
+    """Return a staleness reason if checkout dist does not match current frontend inputs."""
     try:
         index_html = dist_dir / "index.html"
         if not index_html.is_file():
             return None
-        dist_mtime = index_html.stat().st_mtime
-
-        if frontend_dir.is_dir() and frontend_dir.stat().st_mtime > dist_mtime:
-            return frontend_dir
-
-        watched_files = (
-            frontend_dir / "package.json",
-            frontend_dir / "package-lock.json",
-            frontend_dir / "vite.config.ts",
-            frontend_dir / "muiIconRewrite.ts",
-            frontend_dir / "index.html",
-        )
-        for candidate in watched_files:
-            try:
-                if candidate.is_file() and candidate.stat().st_mtime > dist_mtime:
-                    return candidate
-            except OSError:
-                continue
-
-        for watched_dir in (frontend_dir / "src", frontend_dir / "public"):
-            if watched_dir.is_dir():
-                try:
-                    if watched_dir.stat().st_mtime > dist_mtime:
-                        return watched_dir
-                except OSError:
-                    pass
-                for candidate in watched_dir.rglob("*"):
-                    try:
-                        if candidate.stat().st_mtime > dist_mtime:
-                            return candidate
-                    except OSError:
-                        continue
+        fp_path = dist_dir / _FRONTEND_FINGERPRINT_FILE
+        if not fp_path.is_file():
+            return "missing build fingerprint"
+        payload = json.loads(fp_path.read_text(encoding="utf-8"))
+        recorded = payload.get("fingerprint") if isinstance(payload, dict) else None
+        if not isinstance(recorded, str) or not recorded:
+            return "invalid build fingerprint"
+        if recorded != _compute_frontend_fingerprint(frontend_dir):
+            return "frontend inputs changed since dist was built"
         return None
-    except OSError:
+    except (OSError, ValueError):
         return None
 
 
@@ -238,12 +253,12 @@ def create_app(config_path: Optional[Path] = None) -> Flask:
     else:
         app = Flask(__name__)
     if dist_dir == checkout_dist:
-        stale_source = _find_stale_checkout_dist(checkout_dist.parent, checkout_dist)
-        if stale_source is not None:
+        stale_reason = _find_stale_checkout_dist(checkout_dist.parent, checkout_dist)
+        if stale_reason is not None:
             app.logger.warning(
-                "Frontend bundle in %s is older than %s; run 'cd web/frontend && npm ci && npm run build' to rebuild.",
+                "Frontend bundle in %s may be stale (%s); run 'cd web/frontend && npm ci && npm run build' to rebuild.",
                 checkout_dist,
-                stale_source.relative_to(checkout_dist.parent),
+                stale_reason,
             )
     max_upload_bytes = _parse_size_bytes(state.config.analysis.max_binary_size)
     app.config["MAX_CONTENT_LENGTH"] = max_upload_bytes

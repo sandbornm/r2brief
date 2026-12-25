@@ -4,6 +4,7 @@ import path from 'node:path';
 
 export const FINGERPRINT_FILE = '.build-fingerprint.json';
 export const WATCHED_FILES = [
+  'frontendFingerprint.ts',
   'index.html',
   'muiIconRewrite.ts',
   'package-lock.json',
@@ -17,12 +18,19 @@ function collectFrontendInputPaths(frontendDir: string): string[] {
   const relPaths: string[] = [];
   for (const name of WATCHED_FILES) {
     const full = path.join(frontendDir, name);
-    if (fs.existsSync(full) && fs.statSync(full).isFile()) {
-      relPaths.push(name);
+    try {
+      if (fs.lstatSync(full).isFile()) {
+        relPaths.push(name);
+      }
+    } catch {
+      // ignore missing files
     }
   }
   const walk = (dir: string) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) {
+        continue;
+      }
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         walk(full);
@@ -33,8 +41,12 @@ function collectFrontendInputPaths(frontendDir: string): string[] {
   };
   for (const dirName of WATCHED_DIRS) {
     const dir = path.join(frontendDir, dirName);
-    if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) {
-      walk(dir);
+    try {
+      if (fs.lstatSync(dir).isDirectory()) {
+        walk(dir);
+      }
+    } catch {
+      // ignore missing dirs
     }
   }
   relPaths.sort();

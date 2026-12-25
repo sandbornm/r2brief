@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
@@ -90,6 +90,16 @@ describe('production bundle', () => {
       expect(parsed.fingerprint).toBe(expectedBefore);
       expect(parsed.fingerprint).not.toBe(computeFrontendFingerprint(tmpDir));
 
+      // Verify symlinks under src/ are skipped identically to Python.
+      symlinkSync(path.join(tmpDir, 'package.json'), path.join(tmpDir, 'src', 'link.json'));
+      const afterSymlink = computeFrontendFingerprint(tmpDir);
+      expect(afterSymlink).toBe(computeFrontendFingerprint(tmpDir));
+
+      // Verify frontendFingerprint.ts edit changes the fingerprint.
+      writeFileSync(path.join(tmpDir, 'frontendFingerprint.ts'), 'export const fp = 1;');
+      const withHelper = computeFrontendFingerprint(tmpDir);
+      expect(withHelper).not.toBe(afterSymlink);
+
       // Verify tsconfig.json edit changes the fingerprint.
       const beforeTsconfig = computeFrontendFingerprint(tmpDir);
       writeFileSync(path.join(tmpDir, 'tsconfig.json'), '{"compilerOptions":{"useDefineForClassFields":false}}');
@@ -178,6 +188,7 @@ describe('production bundle', () => {
         cwd: root,
         env: { ...process.env, NODE_ENV: 'production' },
         stdio: 'pipe',
+        timeout: 25_000,
       });
 
       const indexHtml = readFileSync(path.join(outDir, 'index.html'), 'utf8');

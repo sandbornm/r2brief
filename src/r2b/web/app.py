@@ -172,6 +172,7 @@ def _sha256_file(path: Path, chunk_size: int = 1024 * 1024) -> str:
 
 _FRONTEND_FINGERPRINT_FILE = ".build-fingerprint.json"
 _FRONTEND_WATCHED_FILES = (
+    "frontendFingerprint.ts",
     "index.html",
     "muiIconRewrite.ts",
     "package-lock.json",
@@ -187,14 +188,18 @@ def _compute_frontend_fingerprint(frontend_dir: Path) -> str:
     rel_paths: list[str] = []
     for name in _FRONTEND_WATCHED_FILES:
         candidate = frontend_dir / name
-        if candidate.is_file():
+        if not candidate.is_symlink() and candidate.is_file():
             rel_paths.append(name)
     for dir_name in _FRONTEND_WATCHED_DIRS:
         watched_dir = frontend_dir / dir_name
-        if watched_dir.is_dir():
-            for candidate in watched_dir.rglob("*"):
-                if candidate.is_file():
-                    rel_paths.append(candidate.relative_to(frontend_dir).as_posix())
+        if not watched_dir.is_symlink() and watched_dir.is_dir():
+            for root_dir, dirs, files in os.walk(watched_dir, followlinks=False):
+                root_path = Path(root_dir)
+                dirs[:] = [d for d in dirs if not (root_path / d).is_symlink()]
+                for filename in files:
+                    candidate = root_path / filename
+                    if not candidate.is_symlink() and candidate.is_file():
+                        rel_paths.append(candidate.relative_to(frontend_dir).as_posix())
     rel_paths.sort()
 
     digest = hashlib.sha256()

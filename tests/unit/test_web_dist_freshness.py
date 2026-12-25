@@ -141,3 +141,24 @@ def test_permission_error_during_probe_returns_none(tmp_path: Path, monkeypatch:
 
     monkeypatch.setattr(Path, "is_file", _raise_permission_error)
     assert _find_stale_checkout_dist(frontend, dist) is None
+
+
+def test_stale_when_fingerprint_helper_changes(tmp_path: Path) -> None:
+    frontend = tmp_path / "web" / "frontend"
+    dist = frontend / "dist"
+    _write(frontend / "frontendFingerprint.ts", "export const fp = 1;")
+    _record_build(frontend, dist)
+
+    _write(frontend / "frontendFingerprint.ts", "export const fp = 2;")
+    assert _find_stale_checkout_dist(frontend, dist) == "frontend inputs changed since dist was built"
+
+
+def test_symlinks_under_src_are_ignored_consistently(tmp_path: Path) -> None:
+    frontend = tmp_path / "web" / "frontend"
+    _write(frontend / "package.json", '{"name":"t"}')
+    _write(frontend / "tsconfig.json", '{"compilerOptions":{}}')
+    _write(frontend / "src" / "App.tsx", "export const v = 1;")
+    base_digest = _compute_frontend_fingerprint(frontend)
+
+    (frontend / "src" / "link.json").symlink_to(frontend / "package.json")
+    assert _compute_frontend_fingerprint(frontend) == base_digest

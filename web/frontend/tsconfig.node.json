@@ -11,5 +11,5 @@
     "types": ["node"],
     "strict": true
   },
-  "include": ["vite.config.ts", "muiIconRewrite.ts"]
+  "include": ["vite.config.ts", "muiIconRewrite.ts", "frontendFingerprint.ts"]
 }

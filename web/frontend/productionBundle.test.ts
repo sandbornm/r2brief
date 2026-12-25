@@ -65,47 +65,57 @@ describe('production bundle', () => {
     }
   });
 
-  it('captures fingerprint at buildStart so mid-build edits do not certify stale output and hashes tsconfig.json', () => {
+  it('withholds fingerprint on mid-build edits, follows symlinked inputs, and sorts paths by UTF-8 bytes', () => {
     const tmpDir = mkdtempSync(path.join(root, 'node_modules', '.r2b-fp-check-'));
+    const externalDir = mkdtempSync(path.join(root, 'node_modules', '.r2b-fp-ext-'));
     try {
       mkdirSync(path.join(tmpDir, 'src'), { recursive: true });
+      mkdirSync(path.join(tmpDir, 'public'), { recursive: true });
       writeFileSync(path.join(tmpDir, 'package.json'), '{"name":"t"}');
       writeFileSync(path.join(tmpDir, 'tsconfig.json'), '{"compilerOptions":{}}');
       writeFileSync(path.join(tmpDir, 'src', 'App.tsx'), 'export const v = 1;');
+      // Include U+E000 vs U+1F600 so UTF-8 byte order differs from UTF-16 code-unit order.
+      writeFileSync(path.join(tmpDir, 'public', '\uE000.svg'), '<svg id="pua"/>');
+      writeFileSync(path.join(tmpDir, 'public', '\u{1F600}.svg'), '<svg id="emoji"/>');
 
       const expectedBefore = computeFrontendFingerprint(tmpDir);
       // Shared contract digest verified identically by Python unit tests.
-      expect(expectedBefore).toBe('91823c830d6088dbc77fb304f80f356106ee6eabc5990197b510a28b7c60a3f0');
+      expect(expectedBefore).toBe('b9f29b3ba26e8ba0978d57c48a0783b4db68e68f0ec913d51fc286869faf8127');
 
-      const plugin = frontendBuildFingerprint(tmpDir);
-      plugin.buildStart();
+      // Clean build emits the fingerprint captured at config load.
+      const cleanPlugin = frontendBuildFingerprint(tmpDir);
+      const cleanEmitted: Array<{ fileName: string; source: string }> = [];
+      cleanPlugin.generateBundle.call({ emitFile: (asset) => cleanEmitted.push(asset) });
+      expect(cleanEmitted).toHaveLength(1);
+      expect((JSON.parse(cleanEmitted[0].source) as { fingerprint: string }).fingerprint).toBe(expectedBefore);
 
-      // Simulate a source edit occurring after buildStart / transform but before bundle emission.
-      writeFileSync(path.join(tmpDir, 'src', 'App.tsx'), 'export const v = 2;');
-      const emitted: Array<{ fileName: string; source: string }> = [];
-      plugin.generateBundle.call({ emitFile: (asset) => emitted.push(asset) });
+      // Edit after config load (before or during build) withholds fingerprint emission.
+      const dirtyPlugin = frontendBuildFingerprint(tmpDir);
+      writeFileSync(path.join(tmpDir, 'vite.config.ts'), 'export default {};');
+      const dirtyEmitted: Array<{ fileName: string; source: string }> = [];
+      dirtyPlugin.generateBundle.call({ emitFile: (asset) => dirtyEmitted.push(asset) });
+      expect(dirtyEmitted).toHaveLength(0);
 
-      expect(emitted).toHaveLength(1);
-      const parsed = JSON.parse(emitted[0].source) as { fingerprint: string };
-      expect(parsed.fingerprint).toBe(expectedBefore);
-      expect(parsed.fingerprint).not.toBe(computeFrontendFingerprint(tmpDir));
+      // Editing a symlink target outside watched paths changes the fingerprint.
+      const extTarget = path.join(externalDir, 'shared.ts');
+      writeFileSync(extTarget, 'export const shared = 1;');
+      symlinkSync(extTarget, path.join(tmpDir, 'src', 'shared.ts'));
+      const beforeTargetEdit = computeFrontendFingerprint(tmpDir);
+      writeFileSync(extTarget, 'export const shared = 2;');
+      expect(computeFrontendFingerprint(tmpDir)).not.toBe(beforeTargetEdit);
 
-      // Verify symlinks under src/ are skipped identically to Python.
-      symlinkSync(path.join(tmpDir, 'package.json'), path.join(tmpDir, 'src', 'link.json'));
-      const afterSymlink = computeFrontendFingerprint(tmpDir);
-      expect(afterSymlink).toBe(computeFrontendFingerprint(tmpDir));
-
-      // Verify frontendFingerprint.ts edit changes the fingerprint.
+      // Editing frontendFingerprint.ts and tsconfig.json changes the fingerprint.
       writeFileSync(path.join(tmpDir, 'frontendFingerprint.ts'), 'export const fp = 1;');
       const withHelper = computeFrontendFingerprint(tmpDir);
-      expect(withHelper).not.toBe(afterSymlink);
+      writeFileSync(path.join(tmpDir, 'frontendFingerprint.ts'), 'export const fp = 2;');
+      expect(computeFrontendFingerprint(tmpDir)).not.toBe(withHelper);
 
-      // Verify tsconfig.json edit changes the fingerprint.
       const beforeTsconfig = computeFrontendFingerprint(tmpDir);
       writeFileSync(path.join(tmpDir, 'tsconfig.json'), '{"compilerOptions":{"useDefineForClassFields":false}}');
       expect(computeFrontendFingerprint(tmpDir)).not.toBe(beforeTsconfig);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
+      rmSync(externalDir, { recursive: true, force: true });
     }
   });
 

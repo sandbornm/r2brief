@@ -188,19 +188,28 @@ def _compute_frontend_fingerprint(frontend_dir: Path) -> str:
     rel_paths: list[str] = []
     for name in _FRONTEND_WATCHED_FILES:
         candidate = frontend_dir / name
-        if not candidate.is_symlink() and candidate.is_file():
+        if candidate.is_file():
             rel_paths.append(name)
+
+    seen_dirs: set[str] = set()
     for dir_name in _FRONTEND_WATCHED_DIRS:
         watched_dir = frontend_dir / dir_name
-        if not watched_dir.is_symlink() and watched_dir.is_dir():
-            for root_dir, dirs, files in os.walk(watched_dir, followlinks=False):
-                root_path = Path(root_dir)
-                dirs[:] = [d for d in dirs if not (root_path / d).is_symlink()]
-                for filename in files:
-                    candidate = root_path / filename
-                    if not candidate.is_symlink() and candidate.is_file():
-                        rel_paths.append(candidate.relative_to(frontend_dir).as_posix())
-    rel_paths.sort()
+        if not watched_dir.is_dir():
+            continue
+        for root_dir, dirs, files in os.walk(watched_dir, followlinks=True):
+            real_root = os.path.realpath(root_dir)
+            if real_root in seen_dirs:
+                dirs[:] = []
+                continue
+            seen_dirs.add(real_root)
+            root_path = Path(root_dir)
+            dirs[:] = [d for d in dirs if os.path.realpath(root_path / d) not in seen_dirs]
+            for filename in files:
+                candidate = root_path / filename
+                if candidate.is_file():
+                    rel_paths.append(candidate.relative_to(frontend_dir).as_posix())
+
+    rel_paths.sort(key=lambda rel: rel.encode("utf-8"))
 
     digest = hashlib.sha256()
     for rel in rel_paths:

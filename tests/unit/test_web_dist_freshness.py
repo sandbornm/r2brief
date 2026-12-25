@@ -30,12 +30,11 @@ def test_fingerprint_matches_vite_plugin_contract_vector(tmp_path: Path) -> None
     _write(frontend / "package.json", '{"name":"t"}')
     _write(frontend / "tsconfig.json", '{"compilerOptions":{}}')
     _write(frontend / "src" / "App.tsx", "export const v = 1;")
+    _write(frontend / "public" / ".svg", '<svg id="pua"/>')
+    _write(frontend / "public" / "😀.svg", '<svg id="emoji"/>')
 
     # Identical fixture & digest asserted in web/frontend/productionBundle.test.ts.
-    assert (
-        _compute_frontend_fingerprint(frontend)
-        == "91823c830d6088dbc77fb304f80f356106ee6eabc5990197b510a28b7c60a3f0"
-    )
+    assert _compute_frontend_fingerprint(frontend) == "b9f29b3ba26e8ba0978d57c48a0783b4db68e68f0ec913d51fc286869faf8127"
 
 
 def test_fresh_checkout_dist_returns_none(tmp_path: Path) -> None:
@@ -153,12 +152,15 @@ def test_stale_when_fingerprint_helper_changes(tmp_path: Path) -> None:
     assert _find_stale_checkout_dist(frontend, dist) == "frontend inputs changed since dist was built"
 
 
-def test_symlinks_under_src_are_ignored_consistently(tmp_path: Path) -> None:
+def test_stale_when_symlinked_src_target_changes(tmp_path: Path) -> None:
     frontend = tmp_path / "web" / "frontend"
-    _write(frontend / "package.json", '{"name":"t"}')
-    _write(frontend / "tsconfig.json", '{"compilerOptions":{}}')
-    _write(frontend / "src" / "App.tsx", "export const v = 1;")
-    base_digest = _compute_frontend_fingerprint(frontend)
+    dist = frontend / "dist"
+    external = tmp_path / "external" / "shared.ts"
+    _write(external, "export const shared = 1;")
+    (frontend / "src").mkdir(parents=True, exist_ok=True)
+    (frontend / "src" / "shared.ts").symlink_to(external)
+    _record_build(frontend, dist)
+    assert _find_stale_checkout_dist(frontend, dist) is None
 
-    (frontend / "src" / "link.json").symlink_to(frontend / "package.json")
-    assert _compute_frontend_fingerprint(frontend) == base_digest
+    _write(external, "export const shared = 2;")
+    assert _find_stale_checkout_dist(frontend, dist) == "frontend inputs changed since dist was built"

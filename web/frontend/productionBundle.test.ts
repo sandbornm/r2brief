@@ -1,24 +1,72 @@
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build } from 'vite';
 import { describe, expect, it, vi } from 'vitest';
 
 const root = process.cwd();
+const viteBin = path.join(root, 'node_modules', 'vite', 'bin', 'vite.js');
+
+async function waitForCondition(predicate: () => boolean, timeoutMs = 4000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+}
 
 describe('production bundle', () => {
-  it('keeps React in react-vendor and mounts without React runtime errors', async () => {
+  it('keeps production React in react-vendor and mounts shell + lazy views without runtime errors', async () => {
     const outDir = mkdtempSync(path.join(root, 'node_modules', '.r2b-prod-bundle-'));
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const fetchStub = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       let payload: unknown = {};
       if (url.includes('/api/health')) {
-        payload = { status: 'ok', model: 'test-model', ghidra_ready: false, available_models: [] };
+        payload = { status: 'ok', model: 'test-model', ghidra_ready: false, available_models: ['test-model'] };
+      } else if (url.includes('/api/chats/sess-1/analysis')) {
+        return new Response(JSON.stringify({ error: 'not found' }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      } else if (url.includes('/api/chats/sess-1/activities')) {
+        payload = { activities: [] };
+      } else if (url.includes('/api/chats/sess-1')) {
+        payload = {
+          session: {
+            session_id: 'sess-1',
+            title: 'sample.elf',
+            binary_path: 'sample.elf',
+            created_at: '2026-01-01T00:00:00Z',
+            updated_at: '2026-01-01T00:00:00Z',
+            message_count: 1,
+          },
+          messages: [
+            {
+              message_id: 'msg-1',
+              session_id: 'sess-1',
+              role: 'assistant',
+              content: 'Summary with **markdown-verified** finding in `main`.',
+              attachments: [],
+              created_at: '2026-01-01T00:00:01Z',
+            },
+          ],
+        };
       } else if (url.includes('/api/chats')) {
-        payload = [];
+        payload = [
+          {
+            session_id: 'sess-1',
+            title: 'sample.elf',
+            binary_path: 'sample.elf',
+            created_at: '2026-01-01T00:00:00Z',
+            updated_at: '2026-01-01T00:00:00Z',
+            message_count: 1,
+          },
+        ];
       } else if (url.includes('/api/models')) {
-        payload = { models: [] };
+        payload = { models: ['test-model'] };
       } else if (url.includes('/api/tools/status')) {
         payload = { tools: {} };
       }
@@ -37,14 +85,10 @@ describe('production bundle', () => {
     window.addEventListener('error', onError);
 
     try {
-      await build({
-        configFile: path.join(root, 'vite.config.ts'),
-        root,
-        logLevel: 'silent',
-        build: {
-          outDir,
-          emptyOutDir: true,
-        },
+      execFileSync(process.execPath, [viteBin, 'build', '--outDir', outDir, '--emptyOutDir'], {
+        cwd: root,
+        env: { ...process.env, NODE_ENV: 'production' },
+        stdio: 'pipe',
       });
 
       const assetsDir = path.join(outDir, 'assets');
@@ -64,6 +108,7 @@ describe('production bundle', () => {
       const markdownCode = readFileSync(path.join(assetsDir, markdownChunk!), 'utf8');
 
       expect(reactCode).toContain('react.transitional.element');
+      expect(reactCode).toContain('react.dev/errors/');
       expect(reactCode).not.toMatch(/from["']\.\/(?:mui|markdown)-vendor-/);
       expect(muiCode).not.toContain('react.transitional.element');
       expect(markdownCode).not.toContain('react.transitional.element');
@@ -71,18 +116,39 @@ describe('production bundle', () => {
       document.body.innerHTML = '<div id="root"></div>';
       await import(/* @vite-ignore */ pathToFileURL(path.join(assetsDir, entryChunk!)).href);
 
-      for (let attempt = 0; attempt < 25; attempt += 1) {
-        if ((document.getElementById('root')?.innerHTML.length ?? 0) > 100) {
-          break;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 40));
-      }
-
+      await waitForCondition(() => (document.getElementById('root')?.textContent ?? '').includes('sample.elf'));
       const rootEl = document.getElementById('root');
-      expect(rootEl?.innerHTML.length ?? 0).toBeGreaterThan(100);
       expect(rootEl?.textContent ?? '').toContain('r2brief');
-      expect(uncaughtErrors).toEqual([]);
 
+      // Exercise lazy HelpGuide chunk.
+      const helpBtn = Array.from(document.querySelectorAll('button')).find((btn) =>
+        (btn.getAttribute('aria-label') || btn.textContent || '').includes('How this works'),
+      );
+      expect(helpBtn).toBeDefined();
+      helpBtn!.click();
+      await waitForCondition(() => (document.body.textContent ?? '').includes('Binary plus thesis'));
+      expect(document.body.textContent ?? '').toContain('Binary plus thesis');
+
+      // Exercise lazy ChatPanel + markdown-vendor chunk.
+      const closeHelpBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Close help"]');
+      closeHelpBtn?.click();
+      const sessionNode = Array.from(document.querySelectorAll('button, [role="button"]')).find((el) =>
+        (el.textContent ?? '').includes('sample.elf'),
+      ) as HTMLElement | undefined;
+      expect(sessionNode).toBeDefined();
+      sessionNode!.click();
+      await waitForCondition(() =>
+        Array.from(document.querySelectorAll('[role="tab"]')).some((el) => (el.textContent ?? '').includes('Chat')),
+      );
+      const chatTab = Array.from(document.querySelectorAll('[role="tab"]')).find((el) =>
+        (el.textContent ?? '').includes('Chat'),
+      ) as HTMLElement | undefined;
+      expect(chatTab).toBeDefined();
+      chatTab!.click();
+      await waitForCondition(() => (document.body.textContent ?? '').includes('markdown-verified'));
+      expect(document.body.innerHTML).toContain('<strong>markdown-verified</strong>');
+
+      expect(uncaughtErrors).toEqual([]);
       const reactRuntimeErrors = errorSpy.mock.calls
         .map((args) => args.map(String).join(' '))
         .filter((msg) => msg.includes('Minified React error') || msg.includes('Element type is invalid'));

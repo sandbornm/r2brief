@@ -18,6 +18,8 @@ def test_fresh_checkout_dist_returns_none(tmp_path: Path) -> None:
     frontend = tmp_path / "web" / "frontend"
     dist = frontend / "dist"
     _touch(frontend / "package.json", 100.0)
+    _touch(frontend / "muiIconRewrite.ts", 110.0)
+    _touch(frontend / "public" / "favicon.svg", 115.0)
     _touch(frontend / "src" / "App.tsx", 120.0)
     _touch(dist / "index.html", 200.0)
 
@@ -32,6 +34,26 @@ def test_stale_when_manifest_newer_than_dist(tmp_path: Path) -> None:
     _touch(pkg, 200.0)
 
     assert _find_stale_checkout_dist(frontend, dist) == pkg
+
+
+def test_stale_when_build_helper_newer_than_dist(tmp_path: Path) -> None:
+    frontend = tmp_path / "web" / "frontend"
+    dist = frontend / "dist"
+    _touch(dist / "index.html", 100.0)
+    helper = frontend / "muiIconRewrite.ts"
+    _touch(helper, 200.0)
+
+    assert _find_stale_checkout_dist(frontend, dist) == helper
+
+
+def test_stale_when_public_asset_newer_than_dist(tmp_path: Path) -> None:
+    frontend = tmp_path / "web" / "frontend"
+    dist = frontend / "dist"
+    _touch(dist / "index.html", 100.0)
+    icon = frontend / "public" / "favicon.svg"
+    _touch(icon, 200.0)
+
+    assert _find_stale_checkout_dist(frontend, dist) == icon
 
 
 def test_stale_when_source_file_newer_than_dist(tmp_path: Path) -> None:

@@ -184,6 +184,7 @@ def _find_stale_checkout_dist(frontend_dir: Path, dist_dir: Path) -> Optional[Pa
         frontend_dir / "package.json",
         frontend_dir / "package-lock.json",
         frontend_dir / "vite.config.ts",
+        frontend_dir / "muiIconRewrite.ts",
         frontend_dir / "index.html",
     )
     for candidate in watched_files:
@@ -193,14 +194,14 @@ def _find_stale_checkout_dist(frontend_dir: Path, dist_dir: Path) -> Optional[Pa
         except OSError:
             continue
 
-    src_dir = frontend_dir / "src"
-    if src_dir.is_dir():
-        for candidate in src_dir.rglob("*"):
-            try:
-                if candidate.is_file() and candidate.stat().st_mtime > dist_mtime:
-                    return candidate
-            except OSError:
-                continue
+    for watched_dir in (frontend_dir / "src", frontend_dir / "public"):
+        if watched_dir.is_dir():
+            for candidate in watched_dir.rglob("*"):
+                try:
+                    if candidate.is_file() and candidate.stat().st_mtime > dist_mtime:
+                        return candidate
+                except OSError:
+                    continue
     return None
 
 

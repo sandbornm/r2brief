@@ -31,6 +31,10 @@ function parseEmittedHtml(
   if (!doc.body || !doc.body.querySelector('#root')) {
     throw new Error('Generated index.html body is missing #root mount element');
   }
+  const cspMeta = doc.querySelector('meta[http-equiv="content-security-policy" i]');
+  if (cspMeta) {
+    throw new Error(`Unexpected CSP meta tag in generated index.html: ${cspMeta.getAttribute('content') ?? ''}`);
+  }
   const script = doc.querySelector('script[type="module"][src]');
   const src = script?.getAttribute('src')?.trim();
   if (!src) {
@@ -146,6 +150,12 @@ describe('production bundle', () => {
           '<!doctype html><html><head><script type="module" src="//assets/index.js"></script></head><body><div id="root"></div></body></html>',
         ),
       ).toThrow(/off-origin asset/i);
+      expect(() =>
+        parseEmittedHtml(
+          tmpDir,
+          '<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="script-src \'none\'"><script type="module" src="/assets/index.js"></script></head><body><div id="root"></div></body></html>',
+        ),
+      ).toThrow(/unexpected csp meta tag/i);
       expect(() =>
         parseEmittedHtml(
           tmpDir,

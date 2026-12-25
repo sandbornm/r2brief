@@ -45,6 +45,27 @@ function parseEmittedHtml(
   return { bodyHtml: doc.body.innerHTML.trim(), entryPath, preloadedFiles };
 }
 
+function extractModuleSpecifiers(filename: string, code: string): string[] {
+  const source = ts.createSourceFile(filename, code, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS);
+  const specifiers: string[] = [];
+  for (const stmt of source.statements) {
+    if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
+      specifiers.push(stmt.moduleSpecifier.text);
+    } else if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier)) {
+      specifiers.push(stmt.moduleSpecifier.text);
+    }
+  }
+  return specifiers;
+}
+
+function assertNoBareSpecifiers(filename: string, code: string): void {
+  for (const specifier of extractModuleSpecifiers(filename, code)) {
+    if (!specifier.startsWith('./') && !specifier.startsWith('../')) {
+      throw new Error(`Emitted chunk ${filename} contains bare import specifier: ${specifier}`);
+    }
+  }
+}
+
 function collectStaticImportTargets(assetsDir: string, startFile: string): Set<string> {
   const visited = new Set<string>();
   const queue = [startFile];
@@ -55,15 +76,8 @@ function collectStaticImportTargets(assetsDir: string, startFile: string): Set<s
       continue;
     }
     const code = readFileSync(fullPath, 'utf8');
-    const source = ts.createSourceFile(current, code, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS);
-    for (const stmt of source.statements) {
-      let specifier: string | null = null;
-      if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
-        specifier = stmt.moduleSpecifier.text;
-      } else if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier)) {
-        specifier = stmt.moduleSpecifier.text;
-      }
-      if (!specifier || !specifier.startsWith('.')) {
+    for (const specifier of extractModuleSpecifiers(current, code)) {
+      if (!specifier.startsWith('./') && !specifier.startsWith('../')) {
         continue;
       }
       const target = path.basename(path.resolve(assetsDir, specifier));
@@ -117,6 +131,9 @@ describe('production bundle', () => {
           '<!doctype html><html><head><script type="module" src="/assets/does-not-exist.js"></script></head><body><div id="root"></div></body></html>',
         ),
       ).toThrow(/missing entry script/i);
+      expect(() => assertNoBareSpecifiers('index.js', 'import dayjs from "dayjs";')).toThrow(
+        /bare import specifier/i,
+      );
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -220,6 +237,10 @@ describe('production bundle', () => {
       expect(markdownChunk).toBeDefined();
       expect(codemirrorChunk).toBeDefined();
 
+      for (const file of jsFiles) {
+        assertNoBareSpecifiers(file, readFileSync(path.join(assetsDir, file), 'utf8'));
+      }
+
       const reactCode = readFileSync(path.join(assetsDir, reactChunk!), 'utf8');
       const muiCode = readFileSync(path.join(assetsDir, muiChunk!), 'utf8');
       const markdownCode = readFileSync(path.join(assetsDir, markdownChunk!), 'utf8');
@@ -242,7 +263,12 @@ describe('production bundle', () => {
           eagerFiles.add(dep);
         }
       }
-      expect(eagerFiles.has(codemirrorChunk!)).toBe(false);
+      const codemirrorChunks = jsFiles.filter((file) => file.startsWith('codemirror-vendor-'));
+      expect(codemirrorChunks.length).toBeGreaterThan(0);
+      for (const eagerFile of eagerFiles) {
+        expect(eagerFile.startsWith('codemirror-vendor-')).toBe(false);
+        expect(readFileSync(path.join(assetsDir, eagerFile), 'utf8')).not.toContain('cm-editor');
+      }
 
       document.body.innerHTML = bodyHtml;
       await import(/* @vite-ignore */ pathToFileURL(entryPath).href);

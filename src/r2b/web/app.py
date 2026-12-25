@@ -171,43 +171,46 @@ def _sha256_file(path: Path, chunk_size: int = 1024 * 1024) -> str:
 
 
 def _find_stale_checkout_dist(frontend_dir: Path, dist_dir: Path) -> Optional[Path]:
-    """Return the first frontend manifest/source file newer than dist/index.html, if any."""
-    index_html = dist_dir / "index.html"
-    if not index_html.is_file():
-        return None
+    """Return the first frontend input newer than dist/index.html, if any."""
     try:
+        index_html = dist_dir / "index.html"
+        if not index_html.is_file():
+            return None
         dist_mtime = index_html.stat().st_mtime
+
+        if frontend_dir.is_dir() and frontend_dir.stat().st_mtime > dist_mtime:
+            return frontend_dir
+
+        watched_files = (
+            frontend_dir / "package.json",
+            frontend_dir / "package-lock.json",
+            frontend_dir / "vite.config.ts",
+            frontend_dir / "muiIconRewrite.ts",
+            frontend_dir / "index.html",
+        )
+        for candidate in watched_files:
+            try:
+                if candidate.is_file() and candidate.stat().st_mtime > dist_mtime:
+                    return candidate
+            except OSError:
+                continue
+
+        for watched_dir in (frontend_dir / "src", frontend_dir / "public"):
+            if watched_dir.is_dir():
+                try:
+                    if watched_dir.stat().st_mtime > dist_mtime:
+                        return watched_dir
+                except OSError:
+                    pass
+                for candidate in watched_dir.rglob("*"):
+                    try:
+                        if candidate.stat().st_mtime > dist_mtime:
+                            return candidate
+                    except OSError:
+                        continue
+        return None
     except OSError:
         return None
-
-    watched_files = (
-        frontend_dir / "package.json",
-        frontend_dir / "package-lock.json",
-        frontend_dir / "vite.config.ts",
-        frontend_dir / "muiIconRewrite.ts",
-        frontend_dir / "index.html",
-    )
-    for candidate in watched_files:
-        try:
-            if candidate.is_file() and candidate.stat().st_mtime > dist_mtime:
-                return candidate
-        except OSError:
-            continue
-
-    for watched_dir in (frontend_dir / "src", frontend_dir / "public"):
-        if watched_dir.is_dir():
-            try:
-                if watched_dir.stat().st_mtime > dist_mtime:
-                    return watched_dir
-            except OSError:
-                pass
-            for candidate in watched_dir.rglob("*"):
-                try:
-                    if candidate.stat().st_mtime > dist_mtime:
-                        return candidate
-                except OSError:
-                    continue
-    return None
 
 
 def create_app(config_path: Optional[Path] = None) -> Flask:

@@ -56,7 +56,15 @@ describe('production bundle', () => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       let payload: unknown = {};
       if (url.includes('/api/health')) {
-        payload = { status: 'ok', model: 'test-model', ghidra_ready: false, available_models: ['test-model'] };
+        payload = {
+          status: 'ok',
+          model: 'test-model',
+          ghidra_ready: false,
+          available_models: ['test-model'],
+          features: { show_compiler: true },
+        };
+      } else if (url.includes('/api/compilers')) {
+        payload = { compilers: [], available: [] };
       } else if (url.includes('/api/chats/sess-1/analysis')) {
         return new Response(JSON.stringify({ error: 'not found' }), {
           status: 404,
@@ -177,6 +185,14 @@ describe('production bundle', () => {
       chatTab!.click();
       await waitForCondition(() => (document.body.textContent ?? '').includes('markdown-verified'));
       expect(document.body.innerHTML).toContain('<strong>markdown-verified</strong>');
+
+      const compilerTab = Array.from(document.querySelectorAll('[role="tab"]')).find((el) =>
+        (el.textContent ?? '').includes('Compiler'),
+      ) as HTMLElement | undefined;
+      expect(compilerTab).toBeDefined();
+      compilerTab!.click();
+      await waitForCondition(() => document.querySelector('.cm-editor') !== null);
+      expect(document.querySelector('.cm-editor')).not.toBeNull();
 
       expect(uncaughtErrors).toEqual([]);
       const reactRuntimeErrors = errorSpy.mock.calls

@@ -2,11 +2,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
-import { frontendBuildFingerprint } from './frontendFingerprint.ts';
 import { isAppSourceModule, rewriteMuiIconImports } from './muiIconRewrite.ts';
 
 const muiIconHelper = fileURLToPath(new URL('./src/muiIconInterop.ts', import.meta.url));
-const frontendRoot = path.dirname(fileURLToPath(import.meta.url));
 
 // The dev prebundle serves @mui/icons-material defaults as { default: Icon }.
 // needsInterop does not unwrap that default when the importer is ESM.
@@ -37,7 +35,7 @@ export default defineConfig(({ mode }) => {
   const apiTarget = env.VITE_R2B_API_BASE || 'http://127.0.0.1:5050';
 
   return {
-  plugins: [react(), muiIconDefaultInterop(), frontendBuildFingerprint(frontendRoot)],
+  plugins: [react(), muiIconDefaultInterop()],
   server: {
     port: 5173,
     host: '127.0.0.1',

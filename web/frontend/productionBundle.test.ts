@@ -1,9 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
-import { computeFrontendFingerprint, frontendBuildFingerprint } from './frontendFingerprint';
 
 const root = process.cwd();
 const viteBin = path.join(root, 'node_modules', 'vite', 'bin', 'vite.js');
@@ -45,7 +44,7 @@ async function waitForCondition(predicate: () => boolean, timeoutMs = 4000): Pro
 }
 
 describe('production bundle', () => {
-  it('rejects broken or missing module script references in index.html', () => {
+  it('rejects broken or missing module script and root references in index.html', () => {
     const tmpDir = mkdtempSync(path.join(root, 'node_modules', '.r2b-html-check-'));
     try {
       expect(() => resolveEntryFromHtml(tmpDir, '<!doctype html><html><body></body></html>')).toThrow(
@@ -62,60 +61,6 @@ describe('production bundle', () => {
       );
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
-    }
-  });
-
-  it('withholds fingerprint on mid-build edits, follows symlinked inputs, and sorts paths by UTF-8 bytes', () => {
-    const tmpDir = mkdtempSync(path.join(root, 'node_modules', '.r2b-fp-check-'));
-    const externalDir = mkdtempSync(path.join(root, 'node_modules', '.r2b-fp-ext-'));
-    try {
-      mkdirSync(path.join(tmpDir, 'src'), { recursive: true });
-      mkdirSync(path.join(tmpDir, 'public'), { recursive: true });
-      writeFileSync(path.join(tmpDir, 'package.json'), '{"name":"t"}');
-      writeFileSync(path.join(tmpDir, 'tsconfig.json'), '{"compilerOptions":{}}');
-      writeFileSync(path.join(tmpDir, 'src', 'App.tsx'), 'export const v = 1;');
-      // Include U+E000 vs U+1F600 so UTF-8 byte order differs from UTF-16 code-unit order.
-      writeFileSync(path.join(tmpDir, 'public', '\uE000.svg'), '<svg id="pua"/>');
-      writeFileSync(path.join(tmpDir, 'public', '\u{1F600}.svg'), '<svg id="emoji"/>');
-
-      const expectedBefore = computeFrontendFingerprint(tmpDir);
-      // Shared contract digest verified identically by Python unit tests.
-      expect(expectedBefore).toBe('b9f29b3ba26e8ba0978d57c48a0783b4db68e68f0ec913d51fc286869faf8127');
-
-      // Clean build emits the fingerprint captured at config load.
-      const cleanPlugin = frontendBuildFingerprint(tmpDir);
-      const cleanEmitted: Array<{ fileName: string; source: string }> = [];
-      cleanPlugin.generateBundle.call({ emitFile: (asset) => cleanEmitted.push(asset) });
-      expect(cleanEmitted).toHaveLength(1);
-      expect((JSON.parse(cleanEmitted[0].source) as { fingerprint: string }).fingerprint).toBe(expectedBefore);
-
-      // Edit after config load (before or during build) withholds fingerprint emission.
-      const dirtyPlugin = frontendBuildFingerprint(tmpDir);
-      writeFileSync(path.join(tmpDir, 'vite.config.ts'), 'export default {};');
-      const dirtyEmitted: Array<{ fileName: string; source: string }> = [];
-      dirtyPlugin.generateBundle.call({ emitFile: (asset) => dirtyEmitted.push(asset) });
-      expect(dirtyEmitted).toHaveLength(0);
-
-      // Editing a symlink target outside watched paths changes the fingerprint.
-      const extTarget = path.join(externalDir, 'shared.ts');
-      writeFileSync(extTarget, 'export const shared = 1;');
-      symlinkSync(extTarget, path.join(tmpDir, 'src', 'shared.ts'));
-      const beforeTargetEdit = computeFrontendFingerprint(tmpDir);
-      writeFileSync(extTarget, 'export const shared = 2;');
-      expect(computeFrontendFingerprint(tmpDir)).not.toBe(beforeTargetEdit);
-
-      // Editing frontendFingerprint.ts and tsconfig.json changes the fingerprint.
-      writeFileSync(path.join(tmpDir, 'frontendFingerprint.ts'), 'export const fp = 1;');
-      const withHelper = computeFrontendFingerprint(tmpDir);
-      writeFileSync(path.join(tmpDir, 'frontendFingerprint.ts'), 'export const fp = 2;');
-      expect(computeFrontendFingerprint(tmpDir)).not.toBe(withHelper);
-
-      const beforeTsconfig = computeFrontendFingerprint(tmpDir);
-      writeFileSync(path.join(tmpDir, 'tsconfig.json'), '{"compilerOptions":{"useDefineForClassFields":false}}');
-      expect(computeFrontendFingerprint(tmpDir)).not.toBe(beforeTsconfig);
-    } finally {
-      rmSync(tmpDir, { recursive: true, force: true });
-      rmSync(externalDir, { recursive: true, force: true });
     }
   });
 
@@ -204,8 +149,6 @@ describe('production bundle', () => {
       const indexHtml = readFileSync(path.join(outDir, 'index.html'), 'utf8');
       const bodyHtml = extractBodyFromHtml(indexHtml);
       const entryPath = resolveEntryFromHtml(outDir, indexHtml);
-      const fpRaw = readFileSync(path.join(outDir, '.build-fingerprint.json'), 'utf8');
-      expect((JSON.parse(fpRaw) as { fingerprint?: string }).fingerprint).toMatch(/^[0-9a-f]{64}$/);
 
       const assetsDir = path.join(outDir, 'assets');
       const jsFiles = readdirSync(assetsDir).filter((file) => file.endsWith('.js'));

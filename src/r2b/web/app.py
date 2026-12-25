@@ -169,83 +169,6 @@ def _sha256_file(path: Path, chunk_size: int = 1024 * 1024) -> str:
     return digest.hexdigest()
 
 
-
-_FRONTEND_FINGERPRINT_FILE = ".build-fingerprint.json"
-_FRONTEND_WATCHED_FILES = (
-    "frontendFingerprint.ts",
-    "index.html",
-    "muiIconRewrite.ts",
-    "package-lock.json",
-    "package.json",
-    "tsconfig.json",
-    "vite.config.ts",
-)
-_FRONTEND_WATCHED_DIRS = ("public", "src")
-
-
-def _compute_frontend_fingerprint(frontend_dir: Path) -> str:
-    """Compute a deterministic SHA-256 fingerprint over frontend build inputs."""
-    rel_paths: list[str] = []
-    for name in _FRONTEND_WATCHED_FILES:
-        candidate = frontend_dir / name
-        if candidate.is_file():
-            rel_paths.append(name)
-
-    seen_dirs: set[str] = set()
-    for dir_name in _FRONTEND_WATCHED_DIRS:
-        watched_dir = frontend_dir / dir_name
-        if not watched_dir.is_dir():
-            continue
-        for root_dir, dirs, files in os.walk(watched_dir, followlinks=True):
-            real_root = os.path.realpath(root_dir)
-            if real_root in seen_dirs:
-                dirs[:] = []
-                continue
-            seen_dirs.add(real_root)
-            root_path = Path(root_dir)
-            dirs[:] = [d for d in dirs if os.path.realpath(root_path / d) not in seen_dirs]
-            for filename in files:
-                candidate = root_path / filename
-                if candidate.is_file():
-                    rel_paths.append(candidate.relative_to(frontend_dir).as_posix())
-
-    rel_paths.sort(key=lambda rel: rel.encode("utf-8"))
-
-    digest = hashlib.sha256()
-    for rel in rel_paths:
-        data = (frontend_dir / rel).read_bytes()
-        digest.update(rel.encode("utf-8"))
-        digest.update(bytes([0]))
-        digest.update(str(len(data)).encode("ascii"))
-        digest.update(bytes([0]))
-        digest.update(data)
-        digest.update(bytes([0]))
-    return digest.hexdigest()
-
-
-def _find_stale_checkout_dist(frontend_dir: Path, dist_dir: Path) -> Optional[str]:
-    """Return a staleness reason if checkout dist does not match current frontend inputs."""
-    try:
-        index_html = dist_dir / "index.html"
-        if not index_html.is_file():
-            return None
-        fp_path = dist_dir / _FRONTEND_FINGERPRINT_FILE
-        if not fp_path.is_file():
-            return "missing build fingerprint"
-        try:
-            payload = json.loads(fp_path.read_text(encoding="utf-8"))
-        except ValueError:
-            return "invalid build fingerprint"
-        recorded = payload.get("fingerprint") if isinstance(payload, dict) else None
-        if not isinstance(recorded, str) or not recorded:
-            return "invalid build fingerprint"
-        if recorded != _compute_frontend_fingerprint(frontend_dir):
-            return "frontend inputs changed since dist was built"
-        return None
-    except OSError:
-        return None
-
-
 def create_app(config_path: Optional[Path] = None) -> Flask:
     state: AppState = build_state(config_path)
     if state.chat_dao is None:
@@ -270,14 +193,6 @@ def create_app(config_path: Optional[Path] = None) -> Flask:
         )
     else:
         app = Flask(__name__)
-    if dist_dir == checkout_dist:
-        stale_reason = _find_stale_checkout_dist(checkout_dist.parent, checkout_dist)
-        if stale_reason is not None:
-            app.logger.warning(
-                "Frontend bundle in %s may be stale (%s); run 'cd web/frontend && npm ci && npm run build' to rebuild.",
-                checkout_dist,
-                stale_reason,
-            )
     max_upload_bytes = _parse_size_bytes(state.config.analysis.max_binary_size)
     app.config["MAX_CONTENT_LENGTH"] = max_upload_bytes
 

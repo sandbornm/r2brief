@@ -9,8 +9,8 @@ const root = process.cwd();
 const viteBin = path.join(root, 'node_modules', 'vite', 'bin', 'vite.js');
 const PAGE_ORIGIN = 'http://127.0.0.1:5050';
 
-function resolveSameOriginAsset(outDir: string, rawRef: string): string {
-  const resolved = new URL(rawRef, `${PAGE_ORIGIN}/`);
+function resolveSameOriginAsset(outDir: string, rawRef: string, baseUrl: string): string {
+  const resolved = new URL(rawRef, baseUrl);
   if (resolved.origin !== PAGE_ORIGIN) {
     throw new Error(`Generated index.html references off-origin asset: ${rawRef}`);
   }
@@ -35,11 +35,13 @@ function parseEmittedHtml(
   if (!src) {
     throw new Error('Generated index.html is missing a module script entry');
   }
-  const entryPath = resolveSameOriginAsset(outDir, src);
+  const baseHref = doc.querySelector('base[href]')?.getAttribute('href')?.trim();
+  const baseUrl = baseHref ? new URL(baseHref, `${PAGE_ORIGIN}/`).toString() : `${PAGE_ORIGIN}/`;
+  const entryPath = resolveSameOriginAsset(outDir, src, baseUrl);
   const preloadedFiles = Array.from(doc.querySelectorAll('link[rel="modulepreload"][href]'))
     .map((el) => el.getAttribute('href')?.trim())
     .filter((href): href is string => Boolean(href))
-    .map((href) => path.basename(resolveSameOriginAsset(outDir, href)));
+    .map((href) => path.basename(resolveSameOriginAsset(outDir, href, baseUrl)));
   return { bodyHtml: doc.body.innerHTML.trim(), entryPath, preloadedFiles };
 }
 
@@ -101,6 +103,12 @@ describe('production bundle', () => {
         parseEmittedHtml(
           tmpDir,
           '<!doctype html><html><head><script type="module" src="//assets/index.js"></script></head><body><div id="root"></div></body></html>',
+        ),
+      ).toThrow(/off-origin asset/i);
+      expect(() =>
+        parseEmittedHtml(
+          tmpDir,
+          '<!doctype html><html><head><base href="https://example.invalid/"><script type="module" src="/assets/index.js"></script></head><body><div id="root"></div></body></html>',
         ),
       ).toThrow(/off-origin asset/i);
       expect(() =>
@@ -269,6 +277,8 @@ describe('production bundle', () => {
       await waitForCondition(() => (document.body.textContent ?? '').includes('markdown-verified'));
       expect(document.body.innerHTML).toContain('<strong>markdown-verified</strong>');
 
+      expect(document.head.innerHTML).not.toContain(codemirrorChunk!);
+
       const compilerTab = Array.from(document.querySelectorAll('[role="tab"]')).find((el) =>
         (el.textContent ?? '').includes('Compiler'),
       ) as HTMLElement | undefined;
@@ -276,6 +286,7 @@ describe('production bundle', () => {
       compilerTab!.click();
       await waitForCondition(() => document.querySelector('.cm-editor') !== null);
       expect(document.querySelector('.cm-editor')).not.toBeNull();
+      expect(document.head.innerHTML).toContain(codemirrorChunk!);
 
       expect(uncaughtErrors).toEqual([]);
       const reactRuntimeErrors = errorSpy.mock.calls

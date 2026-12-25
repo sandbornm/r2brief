@@ -7,8 +7,25 @@ import { describe, expect, it, vi } from 'vitest';
 
 const root = process.cwd();
 const viteBin = path.join(root, 'node_modules', 'vite', 'bin', 'vite.js');
+const PAGE_ORIGIN = 'http://127.0.0.1:5050';
 
-function parseEmittedHtml(outDir: string, html: string): { bodyHtml: string; entryPath: string } {
+function resolveSameOriginAsset(outDir: string, rawRef: string): string {
+  const resolved = new URL(rawRef, `${PAGE_ORIGIN}/`);
+  if (resolved.origin !== PAGE_ORIGIN) {
+    throw new Error(`Generated index.html references off-origin asset: ${rawRef}`);
+  }
+  const relativePath = decodeURIComponent(resolved.pathname).replace(/^\/+/, '');
+  const fullPath = path.resolve(outDir, relativePath);
+  if (!fullPath.startsWith(path.resolve(outDir) + path.sep) || !existsSync(fullPath)) {
+    throw new Error(`Generated index.html references missing entry script: ${rawRef}`);
+  }
+  return fullPath;
+}
+
+function parseEmittedHtml(
+  outDir: string,
+  html: string,
+): { bodyHtml: string; entryPath: string; preloadedFiles: string[] } {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   if (!doc.body || !doc.body.querySelector('#root')) {
     throw new Error('Generated index.html body is missing #root mount element');
@@ -18,12 +35,12 @@ function parseEmittedHtml(outDir: string, html: string): { bodyHtml: string; ent
   if (!src) {
     throw new Error('Generated index.html is missing a module script entry');
   }
-  const relativeSrc = src.replace(/^\/+/, '');
-  const entryPath = path.resolve(outDir, relativeSrc);
-  if (!existsSync(entryPath)) {
-    throw new Error(`Generated index.html references missing entry script: ${src}`);
-  }
-  return { bodyHtml: doc.body.innerHTML.trim(), entryPath };
+  const entryPath = resolveSameOriginAsset(outDir, src);
+  const preloadedFiles = Array.from(doc.querySelectorAll('link[rel="modulepreload"][href]'))
+    .map((el) => el.getAttribute('href')?.trim())
+    .filter((href): href is string => Boolean(href))
+    .map((href) => path.basename(resolveSameOriginAsset(outDir, href)));
+  return { bodyHtml: doc.body.innerHTML.trim(), entryPath, preloadedFiles };
 }
 
 function collectStaticImportTargets(assetsDir: string, startFile: string): Set<string> {
@@ -68,7 +85,7 @@ async function waitForCondition(predicate: () => boolean, timeoutMs = 4000): Pro
 }
 
 describe('production bundle', () => {
-  it('rejects missing #root, data-src, or missing module script references in index.html', () => {
+  it('rejects missing #root, data-src, off-origin URLs, or missing module script references in index.html', () => {
     const tmpDir = mkdtempSync(path.join(root, 'node_modules', '.r2b-html-check-'));
     try {
       expect(() => parseEmittedHtml(tmpDir, '<!doctype html><html><body><div>no root</div></body></html>')).toThrow(
@@ -80,6 +97,12 @@ describe('production bundle', () => {
           '<!doctype html><html><head><script type="module" data-src="/assets/index.js"></script></head><body><div id="root"></div></body></html>',
         ),
       ).toThrow(/missing a module script entry/i);
+      expect(() =>
+        parseEmittedHtml(
+          tmpDir,
+          '<!doctype html><html><head><script type="module" src="//assets/index.js"></script></head><body><div id="root"></div></body></html>',
+        ),
+      ).toThrow(/off-origin asset/i);
       expect(() =>
         parseEmittedHtml(
           tmpDir,
@@ -174,7 +197,7 @@ describe('production bundle', () => {
       });
 
       const indexHtml = readFileSync(path.join(outDir, 'index.html'), 'utf8');
-      const { bodyHtml, entryPath } = parseEmittedHtml(outDir, indexHtml);
+      const { bodyHtml, entryPath, preloadedFiles } = parseEmittedHtml(outDir, indexHtml);
       const entryFile = path.basename(entryPath);
 
       const assetsDir = path.join(outDir, 'assets');
@@ -205,8 +228,13 @@ describe('production bundle', () => {
       expect(reactStaticDeps.has(markdownChunk!)).toBe(false);
       expect(reactStaticDeps.has(codemirrorChunk!)).toBe(false);
 
-      const entryStaticDeps = collectStaticImportTargets(assetsDir, entryFile);
-      expect(entryStaticDeps.has(codemirrorChunk!)).toBe(false);
+      const eagerFiles = new Set<string>([entryFile, ...preloadedFiles]);
+      for (const file of [entryFile, ...preloadedFiles]) {
+        for (const dep of collectStaticImportTargets(assetsDir, file)) {
+          eagerFiles.add(dep);
+        }
+      }
+      expect(eagerFiles.has(codemirrorChunk!)).toBe(false);
 
       document.body.innerHTML = bodyHtml;
       await import(/* @vite-ignore */ pathToFileURL(entryPath).href);

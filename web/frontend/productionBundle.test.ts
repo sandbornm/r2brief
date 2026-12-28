@@ -173,9 +173,10 @@ const BROWSER_DRIVER = String.raw`
 // that fires before the parent test's subprocess timeout.
 import { chromium } from 'playwright';
 
-const [pageUrl] = process.argv.slice(2);
+const [pageUrl, codemirrorInventory = ''] = process.argv.slice(2);
+const codemirrorChunks = new Set(codemirrorInventory.split(',').filter(Boolean));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const out = { mounted: false, settingsOpened: false, compilerOpened: false, codemirrorBeforeCompiler: null, codemirrorAfterCompiler: null, pageErrors: [], error: null };
+const out = { chatRendered: false, mounted: false, settingsOpened: false, compilerOpened: false, codemirrorBeforeCompiler: null, codemirrorAfterCompiler: null, pageErrors: [], error: null };
 let browser;
 let finished = false;
 async function shutdown(code) {
@@ -200,7 +201,7 @@ try {
   const waitFor = async (fn, ms = 10_000) => {
     try { await page.waitForFunction(fn, undefined, { timeout: ms }); return true; } catch { return false; }
   };
-  const cmRequested = () => urls.some((u) => new URL(u).pathname.split('/').pop().startsWith('codemirror-vendor-'));
+  const cmRequested = () => urls.some((u) => codemirrorChunks.has(new URL(u).pathname.split('/').pop()));
   await page.goto(pageUrl, { waitUntil: 'load', timeout: 15_000 });
   out.mounted = await waitFor(() => (document.getElementById('root')?.textContent ?? '').includes('sample.elf'));
   await page.evaluate(() => {
@@ -213,7 +214,12 @@ try {
     Array.from(document.querySelectorAll('button, [role="button"]')).find((el) => (el.textContent ?? '').includes('sample.elf'))?.click();
   });
   await waitFor(() => Array.from(document.querySelectorAll('[role="tab"]')).some((el) => (el.textContent ?? '').includes('Compiler')), 6_000);
+  await page.evaluate(() => {
+    Array.from(document.querySelectorAll('[role="tab"]')).find((el) => (el.textContent ?? '').includes('Chat'))?.click();
+  });
+  out.chatRendered = await waitFor(() => Array.from(document.querySelectorAll('strong')).some((el) => (el.textContent ?? '').includes('markdown-verified')), 8_000);
   out.codemirrorBeforeCompiler = cmRequested();
+  out.jsBeforeCompiler = urls.filter((u) => new URL(u).pathname.endsWith('.js')).map((u) => new URL(u).pathname.split('/').pop());
   await page.evaluate(() => {
     Array.from(document.querySelectorAll('[role="tab"]')).find((el) => (el.textContent ?? '').includes('Compiler'))?.click();
   });
@@ -226,9 +232,9 @@ clearTimeout(watchdog);
 await shutdown(0);
 `;
 
-async function runBrowserDriver(driverPath: string, pageUrl: string, timeoutMs = 70_000): Promise<string> {
+async function runBrowserDriver(driverPath: string, pageUrl: string, inventory: string[], timeoutMs = 70_000): Promise<string> {
   // Own process group so a timeout can kill the driver and the Chromium it launched.
-  const child = spawn(process.execPath, [driverPath, pageUrl], {
+  const child = spawn(process.execPath, [driverPath, pageUrl, inventory.join(',')], {
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -271,6 +277,8 @@ function codemirrorModulesIn(assetsDir: string, chunkFile: string): string[] {
   const map = JSON.parse(readFileSync(mapPath, 'utf8')) as { sources?: string[] };
   return (map.sources ?? []).filter((source) => CODEMIRROR_MODULE.test(source.replace(/\\/g, '/')));
 }
+
+const chunkStem = (file: string): string => file.replace(/-[\w-]{8}\.(js|css)$/, '');
 
 async function waitForCondition(predicate: () => boolean, timeoutMs = 4000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -447,7 +455,7 @@ describe('production bundle', () => {
     window.addEventListener('error', onError);
 
     try {
-      execFileSync(process.execPath, [viteBin, 'build', '--outDir', outDir, '--emptyOutDir', '--sourcemap'], {
+      execFileSync(process.execPath, [viteBin, 'build', '--outDir', outDir, '--emptyOutDir'], {
         cwd: root,
         env: { ...process.env, NODE_ENV: 'production' },
         stdio: 'pipe',
@@ -504,11 +512,43 @@ describe('production bundle', () => {
       }
       // Module membership from Rolldown sourcemaps catches CodeMirror utilities
       // that lack the cm-editor marker but still land in an eager chunk.
-      for (const eagerFile of eagerFiles) {
-        if (!eagerFile.endsWith('.js')) continue;
-        expect(codemirrorModulesIn(assetsDir, eagerFile), eagerFile).toEqual([]);
+      // The sourcemap build is separate so the browser smoke test loads the same
+      // output (no sourcemaps) that `npm run build` and release packaging emit.
+      const mapDir = mkdtempSync(path.join(root, 'node_modules', '.r2b-prod-bundle-maps-'));
+      let codemirrorStems: Set<string>;
+      try {
+        execFileSync(process.execPath, [viteBin, 'build', '--outDir', mapDir, '--emptyOutDir', '--sourcemap'], {
+          cwd: root,
+          env: { ...process.env, NODE_ENV: 'production' },
+          stdio: 'pipe',
+          timeout: 25_000,
+        });
+        const mapAssets = path.join(mapDir, 'assets');
+        const mapJs = readdirSync(mapAssets).filter((file) => file.endsWith('.js'));
+        codemirrorStems = new Set(
+          mapJs
+            .filter((file) => file.startsWith('codemirror-vendor-') || codemirrorModulesIn(mapAssets, file).length > 0)
+            .map(chunkStem),
+        );
+        const mapIndex = readFileSync(path.join(mapDir, 'index.html'), 'utf8');
+        const mapParsed = parseEmittedHtml(mapDir, mapIndex);
+        const mapEager = new Set<string>([path.basename(mapParsed.entryPath), ...mapParsed.preloadedFiles]);
+        for (const file of [path.basename(mapParsed.entryPath), ...mapParsed.preloadedFiles]) {
+          if (!file.endsWith('.js')) continue;
+          for (const dep of collectStaticImportTargets(mapAssets, file)) mapEager.add(dep);
+        }
+        for (const eagerFile of mapEager) {
+          if (!eagerFile.endsWith('.js')) continue;
+          expect(codemirrorModulesIn(mapAssets, eagerFile), eagerFile).toEqual([]);
+        }
+        expect(
+          mapJs.filter((file) => file.startsWith('codemirror-vendor-')).flatMap((file) => codemirrorModulesIn(mapAssets, file)).length,
+        ).toBeGreaterThan(0);
+        // The sourcemap build must emit the same chunk set as the normal build.
+        expect(mapJs.map(chunkStem).sort()).toEqual(jsFiles.map(chunkStem).sort());
+      } finally {
+        rmSync(mapDir, { recursive: true, force: true });
       }
-      expect(codemirrorChunks.flatMap((file) => codemirrorModulesIn(assetsDir, file)).length).toBeGreaterThan(0);
 
       document.body.innerHTML = bodyHtml;
       await import(/* @vite-ignore */ pathToFileURL(entryPath).href);
@@ -652,9 +692,12 @@ describe('production bundle', () => {
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
       const address = server.address();
       const port = typeof address === 'object' && address ? address.port : 0;
+      let codemirrorInventory: string[] = [];
       let browserResult: {
         mounted: boolean;
         settingsOpened: boolean;
+        chatRendered: boolean;
+        jsBeforeCompiler: string[];
         compilerOpened: boolean;
         codemirrorBeforeCompiler: boolean | null;
         codemirrorAfterCompiler: boolean | null;
@@ -662,10 +705,12 @@ describe('production bundle', () => {
         error: string | null;
       };
       try {
+        codemirrorInventory = jsFiles.filter((file) => codemirrorStems.has(chunkStem(file)));
+        expect(codemirrorInventory.length).toBeGreaterThan(0);
         const driverPath = path.join(outDir, '.browser-driver.mjs');
         writeFileSync(driverPath, BROWSER_DRIVER);
         // Async so this process can keep serving the emitted page while the browser loads it.
-        const stdout = await runBrowserDriver(driverPath, 'http://127.0.0.1:' + port + '/');
+        const stdout = await runBrowserDriver(driverPath, 'http://127.0.0.1:' + port + '/', codemirrorInventory);
         browserResult = JSON.parse(stdout);
       } finally {
         await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -673,7 +718,9 @@ describe('production bundle', () => {
       expect(browserResult.error).toBeNull();
       expect(browserResult.mounted).toBe(true);
       expect(browserResult.settingsOpened).toBe(true);
+      expect(browserResult.chatRendered).toBe(true);
       expect(browserResult.codemirrorBeforeCompiler).toBe(false);
+      expect(browserResult.jsBeforeCompiler.filter((file: string) => codemirrorInventory.includes(file))).toEqual([]);
       expect(browserResult.compilerOpened).toBe(true);
       expect(browserResult.codemirrorAfterCompiler).toBe(true);
       expect(browserResult.pageErrors).toEqual([]);

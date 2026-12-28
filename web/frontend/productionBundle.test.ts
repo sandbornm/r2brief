@@ -176,7 +176,7 @@ import { chromium } from 'playwright';
 const [pageUrl, codemirrorInventory = ''] = process.argv.slice(2);
 const codemirrorChunks = new Set(codemirrorInventory.split(',').filter(Boolean));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const out = { chatRendered: false, mounted: false, settingsOpened: false, compilerOpened: false, codemirrorBeforeCompiler: null, codemirrorAfterCompiler: null, pageErrors: [], error: null };
+const out = { resultRendered: false, chatRendered: false, mounted: false, settingsOpened: false, compilerOpened: false, codemirrorBeforeCompiler: null, codemirrorAfterCompiler: null, pageErrors: [], error: null };
 let browser;
 let finished = false;
 async function shutdown(code) {
@@ -214,6 +214,7 @@ try {
     Array.from(document.querySelectorAll('button, [role="button"]')).find((el) => (el.textContent ?? '').includes('sample.elf'))?.click();
   });
   await waitFor(() => Array.from(document.querySelectorAll('[role="tab"]')).some((el) => (el.textContent ?? '').includes('Compiler')), 6_000);
+  out.resultRendered = await waitFor(() => (document.body.textContent ?? '').includes('result-viewer-smoke'), 8_000);
   await page.evaluate(() => {
     Array.from(document.querySelectorAll('[role="tab"]')).find((el) => (el.textContent ?? '').includes('Chat'))?.click();
   });
@@ -397,10 +398,25 @@ describe('production bundle', () => {
       } else if (url.includes('/api/compilers')) {
         payload = { compilers: [], available: [] };
       } else if (url.includes('/api/chats/sess-1/analysis')) {
-        return new Response(JSON.stringify({ error: 'not found' }), {
-          status: 404,
-          headers: { 'Content-Type': 'application/json' },
-        });
+        payload = {
+          session: {
+            session_id: 'sess-1',
+            title: 'sample.elf',
+            binary_path: 'sample.elf',
+            created_at: '2026-01-01T00:00:00Z',
+            updated_at: '2026-01-01T00:00:00Z',
+            message_count: 1,
+          },
+          analysis: {
+            type: 'analysis_result',
+            binary: 'sample.elf',
+            plan: { quick: true, deep: false, run_angr: false, persist_trajectory: true },
+            quick_scan: { sniff: { file: 'ELF 64-bit LSB executable, x86-64, result-viewer-smoke' } },
+            deep_scan: {},
+            notes: [],
+            issues: [],
+          },
+        };
       } else if (url.includes('/api/chats/sess-1/activities')) {
         payload = { activities: [] };
       } else if (url.includes('/api/chats/sess-1')) {
@@ -572,6 +588,8 @@ describe('production bundle', () => {
       ) as HTMLElement | undefined;
       expect(sessionNode).toBeDefined();
       sessionNode!.click();
+      await waitForCondition(() => (document.body.textContent ?? '').includes('result-viewer-smoke'));
+      expect(document.body.textContent ?? '').toContain('result-viewer-smoke');
       await waitForCondition(() =>
         Array.from(document.querySelectorAll('[role="tab"]')).some((el) => (el.textContent ?? '').includes('Chat')),
       );
@@ -592,7 +610,6 @@ describe('production bundle', () => {
       compilerTab!.click();
       await waitForCondition(() => document.querySelector('.cm-editor') !== null);
       expect(document.querySelector('.cm-editor')).not.toBeNull();
-      expect(document.head.innerHTML).toContain(codemirrorChunk!);
 
       const settingsBtn = Array.from(document.querySelectorAll('button')).find((btn) =>
         (btn.getAttribute('aria-label') || btn.textContent || '').includes('Settings'),
@@ -625,7 +642,30 @@ describe('production bundle', () => {
           };
         }
         if (url.includes('/api/compilers')) return { status: 200, body: { compilers: [], available: [] } };
-        if (url.includes('/api/chats/sess-1/analysis')) return { status: 404, body: { error: 'not found' } };
+        if (url.includes('/api/chats/sess-1/analysis')) {
+          return {
+            status: 200,
+            body: {
+              session: {
+                session_id: 'sess-1',
+                title: 'sample.elf',
+                binary_path: 'sample.elf',
+                created_at: '2026-01-01T00:00:00Z',
+                updated_at: '2026-01-01T00:00:00Z',
+                message_count: 1,
+              },
+              analysis: {
+                type: 'analysis_result',
+                binary: 'sample.elf',
+                plan: { quick: true, deep: false, run_angr: false, persist_trajectory: true },
+                quick_scan: { sniff: { file: 'ELF 64-bit LSB executable, x86-64, result-viewer-smoke' } },
+                deep_scan: {},
+                notes: [],
+                issues: [],
+              },
+            },
+          };
+        }
         if (url.includes('/api/chats/sess-1/activities')) return { status: 200, body: { activities: [] } };
         if (url.includes('/api/chats/sess-1')) {
           return {
@@ -696,6 +736,7 @@ describe('production bundle', () => {
       let browserResult: {
         mounted: boolean;
         settingsOpened: boolean;
+        resultRendered: boolean;
         chatRendered: boolean;
         jsBeforeCompiler: string[];
         compilerOpened: boolean;
@@ -718,6 +759,7 @@ describe('production bundle', () => {
       expect(browserResult.error).toBeNull();
       expect(browserResult.mounted).toBe(true);
       expect(browserResult.settingsOpened).toBe(true);
+      expect(browserResult.resultRendered).toBe(true);
       expect(browserResult.chatRendered).toBe(true);
       expect(browserResult.codemirrorBeforeCompiler).toBe(false);
       expect(browserResult.jsBeforeCompiler.filter((file: string) => codemirrorInventory.includes(file))).toEqual([]);

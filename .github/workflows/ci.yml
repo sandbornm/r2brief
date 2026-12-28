@@ -103,6 +103,8 @@ jobs:
           cache-dependency-path: web/frontend/package-lock.json
       - name: Install frontend
         run: npm ci
+      - name: Install pinned Playwright Chromium for the production browser smoke test
+        run: npx playwright install --with-deps chromium
       - name: Lint
         run: npm run lint
       - name: Typecheck

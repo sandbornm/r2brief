@@ -1,16 +1,13 @@
-import { execFile, execFileSync } from 'node:child_process';
-import { promisify } from 'node:util';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { homedir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 
 const root = process.cwd();
-const execFileAsync = promisify(execFile);
 const viteBin = path.join(root, 'node_modules', 'vite', 'bin', 'vite.js');
 const PAGE_ORIGIN = 'http://127.0.0.1:5050';
 
@@ -170,108 +167,97 @@ function collectStaticImportTargets(assetsDir: string, startFile: string): Set<s
   return visited;
 }
 
-function findChromeBinary(): string {
-  const candidates = [
-    process.env.CHROME_BIN,
-    '/usr/bin/google-chrome',
-    '/usr/bin/google-chrome-stable',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  ].filter((c): c is string => Boolean(c));
-  for (const cache of [path.join(homedir(), 'Library', 'Caches', 'ms-playwright'), path.join(homedir(), '.cache', 'ms-playwright')]) {
-    if (!existsSync(cache)) continue;
-    for (const dir of readdirSync(cache).filter((d) => d.startsWith('chromium')).sort().reverse()) {
-      for (const sub of readdirSync(path.join(cache, dir))) {
-        for (const bin of ['chrome-headless-shell', 'headless_shell', 'chrome']) {
-          candidates.push(path.join(cache, dir, sub, bin));
-        }
-        candidates.push(path.join(cache, dir, sub, 'Chromium.app', 'Contents', 'MacOS', 'Chromium'));
-      }
-    }
-  }
-  const binary = candidates.find((c) => existsSync(c));
-  if (!binary) {
-    throw new Error('No Chrome/Chromium binary found for the production browser smoke test (set CHROME_BIN)');
-  }
-  return binary;
-}
-
-// Runs in a plain Node subprocess: jsdom's Event/WebSocket globals break CDP clients inside Vitest.
 const BROWSER_DRIVER = String.raw`
-// usage: node driver.mjs <binary> <pageUrl>
-import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
 
-const [binary, pageUrl] = process.argv.slice(2);
-const profileDir = mkdtempSync(path.join(tmpdir(), 'r2b-chrome-'));
-const child = spawn(binary, ['--headless', '--disable-gpu', '--no-sandbox', '--no-first-run', '--remote-debugging-port=0', '--user-data-dir=' + profileDir, 'about:blank'], { stdio: 'ignore' });
+// usage: node driver.mjs <pageUrl>
+// Drives the pinned Playwright Chromium. Every wait has a deadline, and the
+// browser is closed in finally, on SIGTERM/SIGINT, and by an internal watchdog
+// that fires before the parent test's subprocess timeout.
+import { chromium } from 'playwright';
+
+const [pageUrl] = process.argv.slice(2);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const out = { mounted: false, settingsOpened: false, compilerOpened: false, codemirrorBeforeCompiler: null, codemirrorAfterCompiler: null, pageErrors: [], error: null };
-try {
-  const portFile = path.join(profileDir, 'DevToolsActivePort');
-  const deadline = Date.now() + 15000;
-  while (!existsSync(portFile) && Date.now() < deadline) await sleep(50);
-  if (!existsSync(portFile)) throw new Error('no DevTools port');
-  const port = readFileSync(portFile, 'utf8').split('\n')[0].trim();
-  let target;
-  while (!target?.webSocketDebuggerUrl && Date.now() < deadline) {
-    const list = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json();
-    target = list.find((t) => t.type === 'page');
-    if (!target) await sleep(50);
-  }
-  if (!target) throw new Error('no page target');
-  const ws = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => { ws.addEventListener('open', resolve); ws.addEventListener('error', () => reject(new Error('ws error'))); });
-  let id = 0;
-  const pending = new Map();
-  const urls = [];
-  ws.addEventListener('message', (ev) => {
-    const msg = JSON.parse(String(ev.data));
-    if (msg.method === 'Network.requestWillBeSent') urls.push(msg.params.request.url);
-    if (msg.method === 'Runtime.exceptionThrown') out.pageErrors.push(msg.params.exceptionDetails?.exception?.description ?? msg.params.exceptionDetails?.text ?? 'exception');
-    if (msg.id && pending.has(msg.id)) { pending.get(msg.id)(msg); pending.delete(msg.id); }
-  });
-  const send = (method, params = {}) => new Promise((resolve) => { const i = ++id; pending.set(i, resolve); ws.send(JSON.stringify({ id: i, method, params })); });
-  const evaluate = async (expression) => {
-    const msg = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
-    return msg.result?.result?.value;
-  };
-  const waitFor = async (expression, ms = 10000) => {
-    const end = Date.now() + ms;
-    while (Date.now() < end) { if (await evaluate(expression)) return true; await sleep(100); }
-    return false;
-  };
-  const cmRequested = () => urls.some((u) => path.basename(new URL(u).pathname).startsWith('codemirror-vendor-'));
-  await send('Network.enable');
-  await send('Page.enable');
-  await send('Runtime.enable');
-  await send('Page.navigate', { url: pageUrl });
-  out.mounted = await waitFor("(document.getElementById('root')?.textContent ?? '').includes('sample.elf')");
-  out.rootHtmlLength = await evaluate("(document.getElementById('root')?.innerHTML ?? '').length");
-  await evaluate("Array.from(document.querySelectorAll('button')).find((b) => (b.getAttribute('aria-label') || '').includes('Settings'))?.click()");
-  out.settingsOpened = await waitFor("document.querySelector('button[aria-label=\"Close settings\"]') !== null", 6000);
-  await evaluate("document.querySelector('button[aria-label=\"Close settings\"]')?.click()");
-  await sleep(300);
-  await evaluate("Array.from(document.querySelectorAll('button, [role=\"button\"]')).find((el) => (el.textContent ?? '').includes('sample.elf'))?.click()");
-  await waitFor("Array.from(document.querySelectorAll('[role=\"tab\"]')).some((el) => (el.textContent ?? '').includes('Compiler'))", 6000);
-  out.codemirrorBeforeCompiler = cmRequested();
-  await evaluate("Array.from(document.querySelectorAll('[role=\"tab\"]')).find((el) => (el.textContent ?? '').includes('Compiler'))?.click()");
-  out.compilerOpened = await waitFor("document.querySelector('.cm-editor') !== null", 8000);
-  out.codemirrorAfterCompiler = cmRequested();
-  out.requested = urls;
-  ws.close();
-} catch (e) {
-  out.error = String(e && e.stack || e);
-} finally {
-  child.kill('SIGKILL');
-  await sleep(150);
-  rmSync(profileDir, { recursive: true, force: true });
+let browser;
+let finished = false;
+async function shutdown(code) {
+  if (finished) return;
+  finished = true;
+  try { if (browser) await browser.close(); } catch {}
+  process.stdout.write(JSON.stringify(out), () => process.exit(code));
 }
-process.stdout.write(JSON.stringify(out));`;
+const watchdog = setTimeout(() => { out.error = 'browser driver watchdog expired'; void shutdown(1); }, 50_000);
+process.on('SIGTERM', () => { out.error = 'browser driver terminated'; void shutdown(1); });
+process.on('SIGINT', () => { out.error = 'browser driver interrupted'; void shutdown(1); });
+
+try {
+  browser = await chromium.launch({ headless: true, timeout: 20_000 });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(10_000);
+  const urls = [];
+  page.on('request', (req) => urls.push(req.url()));
+  page.on('pageerror', (err) => out.pageErrors.push(String(err && err.message || err)));
+  const waitFor = async (fn, ms = 10_000) => {
+    try { await page.waitForFunction(fn, undefined, { timeout: ms }); return true; } catch { return false; }
+  };
+  const cmRequested = () => urls.some((u) => new URL(u).pathname.split('/').pop().startsWith('codemirror-vendor-'));
+  await page.goto(pageUrl, { waitUntil: 'load', timeout: 15_000 });
+  out.mounted = await waitFor(() => (document.getElementById('root')?.textContent ?? '').includes('sample.elf'));
+  await page.evaluate(() => {
+    Array.from(document.querySelectorAll('button')).find((b) => (b.getAttribute('aria-label') || '').includes('Settings'))?.click();
+  });
+  out.settingsOpened = await waitFor(() => document.querySelector('button[aria-label="Close settings"]') !== null, 6_000);
+  await page.evaluate(() => { document.querySelector('button[aria-label="Close settings"]')?.click(); });
+  await sleep(300);
+  await page.evaluate(() => {
+    Array.from(document.querySelectorAll('button, [role="button"]')).find((el) => (el.textContent ?? '').includes('sample.elf'))?.click();
+  });
+  await waitFor(() => Array.from(document.querySelectorAll('[role="tab"]')).some((el) => (el.textContent ?? '').includes('Compiler')), 6_000);
+  out.codemirrorBeforeCompiler = cmRequested();
+  await page.evaluate(() => {
+    Array.from(document.querySelectorAll('[role="tab"]')).find((el) => (el.textContent ?? '').includes('Compiler'))?.click();
+  });
+  out.compilerOpened = await waitFor(() => document.querySelector('.cm-editor') !== null, 8_000);
+  out.codemirrorAfterCompiler = cmRequested();
+} catch (e) {
+  out.error = String((e && e.stack) || e);
+}
+clearTimeout(watchdog);
+await shutdown(0);
+`;
+
+async function runBrowserDriver(driverPath: string, pageUrl: string, timeoutMs = 70_000): Promise<string> {
+  // Own process group so a timeout can kill the driver and the Chromium it launched.
+  const child = spawn(process.execPath, [driverPath, pageUrl], {
+    detached: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (chunk) => { stdout += String(chunk); });
+  child.stderr.on('data', (chunk) => { stderr += String(chunk); });
+  const killGroup = () => {
+    if (child.pid) {
+      try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already exited */ }
+    }
+  };
+  try {
+    const code = await new Promise<number | null>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        killGroup();
+        reject(new Error('Browser driver timed out after ' + timeoutMs + 'ms'));
+      }, timeoutMs);
+      child.on('error', (err) => { clearTimeout(timer); reject(err); });
+      child.on('exit', (exitCode) => { clearTimeout(timer); resolve(exitCode); });
+    });
+    if (code !== 0) {
+      throw new Error('Browser driver exited with ' + code + ': ' + stderr.slice(0, 2000));
+    }
+    return stdout;
+  } finally {
+    killGroup();
+  }
+}
 
 async function waitForCondition(predicate: () => boolean, timeoutMs = 4000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -655,11 +641,7 @@ describe('production bundle', () => {
         const driverPath = path.join(outDir, '.browser-driver.mjs');
         writeFileSync(driverPath, BROWSER_DRIVER);
         // Async so this process can keep serving the emitted page while the browser loads it.
-        const { stdout } = await execFileAsync(
-          process.execPath,
-          [driverPath, findChromeBinary(), 'http://127.0.0.1:' + port + '/'],
-          { encoding: 'utf8', timeout: 60_000 },
-        );
+        const stdout = await runBrowserDriver(driverPath, 'http://127.0.0.1:' + port + '/');
         browserResult = JSON.parse(stdout);
       } finally {
         await new Promise<void>((resolve) => server.close(() => resolve()));

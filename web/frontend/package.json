@@ -12,8 +12,8 @@
     "preview": "vite preview",
     "lint": "eslint \"src/**/*.{ts,tsx}\"",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.node.json --pretty false",
-    "test": "vitest run",
-    "postinstall": "playwright install chromium"
+    "test": "vitest run --exclude productionBundle.test.ts",
+    "test:production-bundle": "vitest run productionBundle.test.ts"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",

@@ -111,6 +111,8 @@ jobs:
         run: npm run typecheck
       - name: Test
         run: npm test
+      - name: Production bundle smoke test
+        run: npm run test:production-bundle
       - name: Build
         run: npm run build
 

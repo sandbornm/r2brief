@@ -38,10 +38,8 @@ function parseEmittedHtml(
   if (rootMount.closest('noscript, template')) {
     throw new Error('Generated index.html #root mount element is inside an inert <noscript> or <template>');
   }
-  const cspMeta = doc.querySelector('meta[http-equiv="content-security-policy" i]');
-  if (cspMeta) {
-    throw new Error(`Unexpected CSP meta tag in generated index.html: ${cspMeta.getAttribute('content') ?? ''}`);
-  }
+  // CSP meta policies are left to Chromium, which loads the emitted page below;
+  // a policy that blocks startup fails the browser mount assertion.
   // Browsers with JavaScript enabled never execute scripts inside <noscript>,
   // and <template> contents are inert, so only scripts outside both can boot the app.
   const script = Array.from(doc.querySelectorAll('script[type="module"][src]')).find(
@@ -261,6 +259,19 @@ async function runBrowserDriver(driverPath: string, pageUrl: string, timeoutMs =
   }
 }
 
+const CODEMIRROR_MODULE = /(^|[\/])(@codemirror|@lezer|@uiw)[\/]/;
+
+function codemirrorModulesIn(assetsDir: string, chunkFile: string): string[] {
+  const mapPath = path.join(assetsDir, chunkFile + '.map');
+  if (!existsSync(mapPath)) {
+    // Rolldown's generated runtime helper has no sources and therefore no sourcemap.
+    if (chunkFile.startsWith('rolldown-runtime-')) return [];
+    throw new Error('Missing sourcemap for emitted chunk ' + chunkFile);
+  }
+  const map = JSON.parse(readFileSync(mapPath, 'utf8')) as { sources?: string[] };
+  return (map.sources ?? []).filter((source) => CODEMIRROR_MODULE.test(source.replace(/\\/g, '/')));
+}
+
 async function waitForCondition(predicate: () => boolean, timeoutMs = 4000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -290,12 +301,6 @@ describe('production bundle', () => {
           '<!doctype html><html><head><script type="module" src="//assets/index.js"></script></head><body><div id="root"></div></body></html>',
         ),
       ).toThrow(/off-origin asset/i);
-      expect(() =>
-        parseEmittedHtml(
-          tmpDir,
-          '<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="script-src \'none\'"><script type="module" src="/assets/index.js"></script></head><body><div id="root"></div></body></html>',
-        ),
-      ).toThrow(/unexpected csp meta tag/i);
       expect(() =>
         parseEmittedHtml(
           tmpDir,
@@ -333,6 +338,16 @@ describe('production bundle', () => {
       }
       const assetsDir = path.join(tmpDir, 'assets');
       mkdirSync(assetsDir);
+      writeFileSync(
+        path.join(assetsDir, 'index-eager.js.map'),
+        JSON.stringify({ version: 3, sources: ['../../node_modules/@codemirror/state/dist/index.js'], mappings: '' }),
+      );
+      writeFileSync(
+        path.join(assetsDir, 'plain.js.map'),
+        JSON.stringify({ version: 3, sources: ['../../src/App.tsx'], mappings: '' }),
+      );
+      expect(codemirrorModulesIn(assetsDir, 'index-eager.js')).toHaveLength(1);
+      expect(codemirrorModulesIn(assetsDir, 'plain.js')).toEqual([]);
       writeFileSync(path.join(assetsDir, 'present.js'), 'export {};');
       expect(() =>
         assertImportTargetsExist(assetsDir, 'SettingsDrawer.js', 'const load = () => import(' + '`' + './missing.js' + '`' + ');'),
@@ -432,7 +447,7 @@ describe('production bundle', () => {
     window.addEventListener('error', onError);
 
     try {
-      execFileSync(process.execPath, [viteBin, 'build', '--outDir', outDir, '--emptyOutDir'], {
+      execFileSync(process.execPath, [viteBin, 'build', '--outDir', outDir, '--emptyOutDir', '--sourcemap'], {
         cwd: root,
         env: { ...process.env, NODE_ENV: 'production' },
         stdio: 'pipe',
@@ -487,6 +502,13 @@ describe('production bundle', () => {
         expect(eagerFile.startsWith('codemirror-vendor-')).toBe(false);
         expect(readFileSync(path.join(assetsDir, eagerFile), 'utf8')).not.toContain('cm-editor');
       }
+      // Module membership from Rolldown sourcemaps catches CodeMirror utilities
+      // that lack the cm-editor marker but still land in an eager chunk.
+      for (const eagerFile of eagerFiles) {
+        if (!eagerFile.endsWith('.js')) continue;
+        expect(codemirrorModulesIn(assetsDir, eagerFile), eagerFile).toEqual([]);
+      }
+      expect(codemirrorChunks.flatMap((file) => codemirrorModulesIn(assetsDir, file)).length).toBeGreaterThan(0);
 
       document.body.innerHTML = bodyHtml;
       await import(/* @vite-ignore */ pathToFileURL(entryPath).href);

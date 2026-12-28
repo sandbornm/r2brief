@@ -28,8 +28,14 @@ function parseEmittedHtml(
   html: string,
 ): { bodyHtml: string; entryPath: string; preloadedFiles: string[] } {
   const doc = new DOMParser().parseFromString(html, 'text/html');
-  if (!doc.body || !doc.body.querySelector('#root')) {
+  const rootMount = doc.body?.querySelector('#root');
+  if (!doc.body || !rootMount) {
     throw new Error('Generated index.html body is missing #root mount element');
+  }
+  // With JavaScript enabled, browsers parse <noscript> contents as text, so a
+  // #root nested there (or inside an inert <template>) never exists at runtime.
+  if (rootMount.closest('noscript, template')) {
+    throw new Error('Generated index.html #root mount element is inside an inert <noscript> or <template>');
   }
   const cspMeta = doc.querySelector('meta[http-equiv="content-security-policy" i]');
   if (cspMeta) {
@@ -188,6 +194,20 @@ describe('production bundle', () => {
           '<!doctype html><html><head><script type="module" src="/assets/does-not-exist.js"></script></head><body><div id="root"></div></body></html>',
         ),
       ).toThrow(/missing entry script/i);
+      writeFileSync(path.join(tmpDir, 'inert-entry.js'), 'export {};');
+      expect(() =>
+        parseEmittedHtml(
+          tmpDir,
+          '<!doctype html><html><body><noscript><div id="root"></div></noscript><script type="module" src="/inert-entry.js"></script></body></html>',
+        ),
+      ).toThrow(/#root mount element is inside an inert/i);
+      // <template> contents live in an inert fragment, so #root there is not found at all.
+      expect(() =>
+        parseEmittedHtml(
+          tmpDir,
+          '<!doctype html><html><body><template><div id="root"></div></template><script type="module" src="/inert-entry.js"></script></body></html>',
+        ),
+      ).toThrow(/missing #root mount element/i);
       writeFileSync(path.join(tmpDir, 'inert-entry.js'), 'export {};');
       for (const wrapper of ['noscript', 'template']) {
         expect(() =>
@@ -397,6 +417,15 @@ describe('production bundle', () => {
       await waitForCondition(() => document.querySelector('.cm-editor') !== null);
       expect(document.querySelector('.cm-editor')).not.toBeNull();
       expect(document.head.innerHTML).toContain(codemirrorChunk!);
+
+      const settingsBtn = Array.from(document.querySelectorAll('button')).find((btn) =>
+        (btn.getAttribute('aria-label') || btn.textContent || '').includes('Settings'),
+      );
+      expect(settingsBtn).toBeDefined();
+      settingsBtn!.click();
+      await waitForCondition(() => document.querySelector('button[aria-label="Close settings"]') !== null);
+      expect(document.querySelector('button[aria-label="Close settings"]')).not.toBeNull();
+      expect(document.body.textContent ?? '').toContain('Appearance');
 
       expect(uncaughtErrors).toEqual([]);
       const reactRuntimeErrors = errorSpy.mock.calls

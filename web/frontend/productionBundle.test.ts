@@ -193,6 +193,8 @@ process.on('SIGINT', () => { out.error = 'browser driver interrupted'; void shut
 try {
   browser = await chromium.launch({ headless: true, timeout: 20_000 });
   const page = await browser.newPage();
+  // Keep the smoke test independent of third-party hosts (Google Fonts).
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1[:/])/, (route) => route.abort());
   page.setDefaultTimeout(10_000);
   const urls = [];
   page.on('request', (req) => urls.push(req.url()));

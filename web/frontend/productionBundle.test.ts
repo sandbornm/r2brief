@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
@@ -35,10 +35,14 @@ function parseEmittedHtml(
   if (cspMeta) {
     throw new Error(`Unexpected CSP meta tag in generated index.html: ${cspMeta.getAttribute('content') ?? ''}`);
   }
-  const script = doc.querySelector('script[type="module"][src]');
+  // Browsers with JavaScript enabled never execute scripts inside <noscript>,
+  // and <template> contents are inert, so only scripts outside both can boot the app.
+  const script = Array.from(doc.querySelectorAll('script[type="module"][src]')).find(
+    (el) => !el.closest('noscript, template'),
+  );
   const src = script?.getAttribute('src')?.trim();
   if (!src) {
-    throw new Error('Generated index.html is missing a module script entry');
+    throw new Error('Generated index.html is missing a browser-executed module script entry');
   }
   const baseHref = doc.querySelector('base[href]')?.getAttribute('href')?.trim();
   const baseUrl = baseHref ? new URL(baseHref, `${PAGE_ORIGIN}/`).toString() : `${PAGE_ORIGIN}/`;
@@ -79,7 +83,7 @@ function extractAllSpecifiers(filename: string, code: string): string[] {
       ts.isCallExpression(node) &&
       node.expression.kind === ts.SyntaxKind.ImportKeyword &&
       node.arguments.length > 0 &&
-      ts.isStringLiteral(node.arguments[0])
+      (ts.isStringLiteral(node.arguments[0]) || ts.isNoSubstitutionTemplateLiteral(node.arguments[0]))
     ) {
       specifiers.push(node.arguments[0].text);
     }
@@ -93,6 +97,22 @@ function assertNoBareSpecifiers(filename: string, code: string): void {
   for (const specifier of extractAllSpecifiers(filename, code)) {
     if (!specifier.startsWith('./') && !specifier.startsWith('../')) {
       throw new Error(`Emitted chunk ${filename} contains bare import specifier: ${specifier}`);
+    }
+  }
+}
+
+function assertImportTargetsExist(assetsDir: string, filename: string, code: string): void {
+  const importerDir = path.dirname(path.join(assetsDir, filename));
+  const buildRoot = path.resolve(assetsDir, '..');
+  for (const specifier of extractAllSpecifiers(filename, code)) {
+    if (!specifier.startsWith('./') && !specifier.startsWith('../')) {
+      throw new Error('Emitted chunk ' + filename + ' contains bare import specifier: ' + specifier);
+    }
+    const cleanSpecifier = decodeURIComponent(specifier.split(/[?#]/, 1)[0]);
+    const target = path.resolve(importerDir, cleanSpecifier);
+    const insideBuild = target.startsWith(buildRoot + path.sep);
+    if (!insideBuild || !existsSync(target) || !statSync(target).isFile()) {
+      throw new Error('Emitted chunk ' + filename + ' imports missing file: ' + specifier);
     }
   }
 }
@@ -132,7 +152,7 @@ async function waitForCondition(predicate: () => boolean, timeoutMs = 4000): Pro
 }
 
 describe('production bundle', () => {
-  it('rejects missing #root, data-src, off-origin URLs, or missing module script references in index.html', () => {
+  it('rejects missing #root, data-src, off-origin URLs, inert module scripts, or missing module script references in index.html', () => {
     const tmpDir = mkdtempSync(path.join(root, 'node_modules', '.r2b-html-check-'));
     try {
       expect(() => parseEmittedHtml(tmpDir, '<!doctype html><html><body><div>no root</div></body></html>')).toThrow(
@@ -143,7 +163,7 @@ describe('production bundle', () => {
           tmpDir,
           '<!doctype html><html><head><script type="module" data-src="/assets/index.js"></script></head><body><div id="root"></div></body></html>',
         ),
-      ).toThrow(/missing a module script entry/i);
+      ).toThrow(/missing a browser-executed module script entry/i);
       expect(() =>
         parseEmittedHtml(
           tmpDir,
@@ -168,6 +188,30 @@ describe('production bundle', () => {
           '<!doctype html><html><head><script type="module" src="/assets/does-not-exist.js"></script></head><body><div id="root"></div></body></html>',
         ),
       ).toThrow(/missing entry script/i);
+      writeFileSync(path.join(tmpDir, 'inert-entry.js'), 'export {};');
+      for (const wrapper of ['noscript', 'template']) {
+        expect(() =>
+          parseEmittedHtml(
+            tmpDir,
+            '<!doctype html><html><body><div id="root"></div><' + wrapper + '><script type="module" src="/inert-entry.js"></script></' + wrapper + '></body></html>',
+          ),
+        ).toThrow(/missing a browser-executed module script entry/i);
+      }
+      const assetsDir = path.join(tmpDir, 'assets');
+      mkdirSync(assetsDir);
+      writeFileSync(path.join(assetsDir, 'present.js'), 'export {};');
+      expect(() =>
+        assertImportTargetsExist(assetsDir, 'SettingsDrawer.js', 'const load = () => import(' + '`' + './missing.js' + '`' + ');'),
+      ).toThrow(/imports missing file/i);
+      expect(() =>
+        assertImportTargetsExist(assetsDir, 'SettingsDrawer.js', 'import "./missing.js";'),
+      ).toThrow(/imports missing file/i);
+      expect(() =>
+        assertImportTargetsExist(assetsDir, 'SettingsDrawer.js', 'export { x } from "../outside.js";'),
+      ).toThrow(/imports missing file/i);
+      expect(() =>
+        assertImportTargetsExist(assetsDir, 'SettingsDrawer.js', 'import "./present.js"; const load = () => import(' + '`' + './present.js' + '`' + ');'),
+      ).not.toThrow();
       expect(() => assertNoBareSpecifiers('index.js', 'import dayjs from "dayjs";')).toThrow(
         /bare import specifier/i,
       );
@@ -278,7 +322,7 @@ describe('production bundle', () => {
       expect(codemirrorChunk).toBeDefined();
 
       for (const file of jsFiles) {
-        assertNoBareSpecifiers(file, readFileSync(path.join(assetsDir, file), 'utf8'));
+        assertImportTargetsExist(assetsDir, file, readFileSync(path.join(assetsDir, file), 'utf8'));
       }
 
       const reactCode = readFileSync(path.join(assetsDir, reactChunk!), 'utf8');

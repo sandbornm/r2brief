@@ -69,7 +69,7 @@ jobs:
         working-directory: web/frontend
         run: |
           npm ci
-          npx playwright install --with-deps chromium
+          npx playwright install chromium
           npm run lint
           npm run typecheck
           npm test

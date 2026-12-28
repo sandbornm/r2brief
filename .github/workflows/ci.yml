@@ -104,7 +104,7 @@ jobs:
       - name: Install frontend
         run: npm ci
       - name: Install pinned Playwright Chromium for the production browser smoke test
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install chromium
       - name: Lint
         run: npm run lint
       - name: Typecheck

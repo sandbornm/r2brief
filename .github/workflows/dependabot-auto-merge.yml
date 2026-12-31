@@ -1,6 +1,6 @@
 name: Dependabot auto-merge
 
-# Enables squash auto-merge for Dependabot patch, minor, and non-major security updates.
+# Enables squash auto-merge for Dependabot patch and minor updates (security updates included when they are patch or minor).
 # Branch protection / rulesets still gate the actual merge on required checks.
 # This workflow never checks out or runs pull request code.
 on:
@@ -38,8 +38,15 @@ jobs:
           disable_auto_merge() {
             echo "$1 Leaving for manual review."
             # Revoke auto-merge in case an earlier run enabled it for this PR.
-            if gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null' | grep -qx true; then
-              gh pr merge --disable-auto "$PR_URL" || true
+            # Any failure here fails the job so it is visible.
+            enabled="$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null')"
+            if [ "$enabled" = "true" ]; then
+              gh pr merge --disable-auto "$PR_URL"
+              still="$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null')"
+              if [ "$still" != "false" ]; then
+                echo "Auto-merge is still enabled on $PR_URL" >&2
+                exit 1
+              fi
             fi
           }
 
@@ -61,14 +68,8 @@ jobs:
             version-update:semver-patch|version-update:semver-minor) eligible=true ;;
           esac
 
-          # Security updates: Dependabot's PR body links the advisory it fixes.
-          # Only considered when every dependency is a patch, minor, or unclassified bump (majors excluded above).
-          if [ "$eligible" = false ] && printf '%s' "$deps" | jq -e 'all(.[]; (.updateType // "") | IN("version-update:semver-patch", "version-update:semver-minor", ""))' >/dev/null; then
-            if printf '%s' "${PR_BODY}" | grep -qiE 'github\.com/advisories/GHSA-|security update'; then
-              eligible=true
-            fi
-          fi
-
+          # Security updates that are patch or minor are covered above. Updates whose
+          # version change cannot be classified as patch or minor are left for manual review.
           if [ "$eligible" != true ]; then
             disable_auto_merge "Not a patch, minor, or security update."
             exit 0

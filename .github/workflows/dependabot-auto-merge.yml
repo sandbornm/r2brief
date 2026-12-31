@@ -29,16 +29,30 @@ jobs:
           PR_URL: ${{ github.event.pull_request.html_url }}
           UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
           UPDATED_DEPS: ${{ steps.meta.outputs.updated-dependencies-json }}
-          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          PR_BODY: ${{ github.event.pull_request.body }}
         run: |
           set -euo pipefail
           echo "update-type: ${UPDATE_TYPE:-<none>}"
-          deps="${UPDATED_DEPS:-[]}"
+          deps="${UPDATED_DEPS:-}"
+
+          disable_auto_merge() {
+            echo "$1 Leaving for manual review."
+            # Revoke auto-merge in case an earlier run enabled it for this PR.
+            if gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null' | grep -qx true; then
+              gh pr merge --disable-auto "$PR_URL" || true
+            fi
+          }
+
+          # Fail closed unless the dependency metadata is a non-empty JSON array.
+          if [ -z "$deps" ] || ! printf '%s' "$deps" | jq -e 'type == "array" and length > 0' >/dev/null 2>&1; then
+            disable_auto_merge "Dependency metadata missing or malformed."
+            exit 0
+          fi
 
           # Never auto-merge a major update, including grouped PRs where any dependency is major.
           if [ "${UPDATE_TYPE}" = "version-update:semver-major" ] || \
-             printf '%s' "$deps" | jq -e 'any(.[]; .updateType == "version-update:semver-major")' >/dev/null; then
-            echo "Major update: leaving for manual review."
+             printf '%s' "$deps" | jq -e 'any(.[]; (.updateType // "") == "version-update:semver-major")' >/dev/null; then
+            disable_auto_merge "Major update."
             exit 0
           fi
 
@@ -46,14 +60,17 @@ jobs:
           case "${UPDATE_TYPE}" in
             version-update:semver-patch|version-update:semver-minor) eligible=true ;;
           esac
-          # Security updates: every updated dependency is a patch or minor (or has no semver bump).
-          if printf '%s' ",${LABELS}," | grep -qi ',security,' || \
-             printf '%s' "$deps" | jq -e 'length > 0 and all(.[]; (.updateType // "") | test("semver-major") | not) and any(.[]; .dependencyAlertState? != null)' >/dev/null; then
-            eligible=true
+
+          # Security updates: Dependabot's PR body links the advisory it fixes.
+          # Only considered when every dependency is a patch, minor, or unclassified bump (majors excluded above).
+          if [ "$eligible" = false ] && printf '%s' "$deps" | jq -e 'all(.[]; (.updateType // "") | IN("version-update:semver-patch", "version-update:semver-minor", ""))' >/dev/null; then
+            if printf '%s' "${PR_BODY}" | grep -qiE 'github\.com/advisories/GHSA-|security update'; then
+              eligible=true
+            fi
           fi
 
           if [ "$eligible" != true ]; then
-            echo "Not a patch, minor, or security update: leaving for manual review."
+            disable_auto_merge "Not a patch, minor, or security update."
             exit 0
           fi
 

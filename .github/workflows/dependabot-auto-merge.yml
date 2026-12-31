@@ -1,0 +1,60 @@
+name: Dependabot auto-merge
+
+# Enables squash auto-merge for Dependabot patch, minor, and non-major security updates.
+# Branch protection / rulesets still gate the actual merge on required checks.
+# This workflow never checks out or runs pull request code.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  auto-merge:
+    name: Dependabot auto-merge
+    runs-on: ubuntu-latest
+    if: github.actor == 'dependabot[bot]' && github.event.pull_request.user.login == 'dependabot[bot]'
+    steps:
+      - name: Fetch Dependabot metadata
+        id: meta
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Enable auto-merge for patch, minor, or non-major security updates
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
+          UPDATED_DEPS: ${{ steps.meta.outputs.updated-dependencies-json }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: |
+          set -euo pipefail
+          echo "update-type: ${UPDATE_TYPE:-<none>}"
+          deps="${UPDATED_DEPS:-[]}"
+
+          # Never auto-merge a major update, including grouped PRs where any dependency is major.
+          if [ "${UPDATE_TYPE}" = "version-update:semver-major" ] || \
+             printf '%s' "$deps" | jq -e 'any(.[]; .updateType == "version-update:semver-major")' >/dev/null; then
+            echo "Major update: leaving for manual review."
+            exit 0
+          fi
+
+          eligible=false
+          case "${UPDATE_TYPE}" in
+            version-update:semver-patch|version-update:semver-minor) eligible=true ;;
+          esac
+          # Security updates: every updated dependency is a patch or minor (or has no semver bump).
+          if printf '%s' ",${LABELS}," | grep -qi ',security,' || \
+             printf '%s' "$deps" | jq -e 'length > 0 and all(.[]; (.updateType // "") | test("semver-major") | not) and any(.[]; .dependencyAlertState? != null)' >/dev/null; then
+            eligible=true
+          fi
+
+          if [ "$eligible" != true ]; then
+            echo "Not a patch, minor, or security update: leaving for manual review."
+            exit 0
+          fi
+
+          gh pr merge --auto --squash "$PR_URL"
